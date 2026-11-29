@@ -64,6 +64,7 @@ Every packet is carried by an [sk_buff](sk-buff.md) — start there if you read 
 | [Netfilter](netfilter.md) | Hooks, tables, chains |
 | [nftables vs iptables](nftables-iptables.md) | Why the replacement happened |
 | [Connection Tracking](conntrack.md) | conntrack entries, NAT, helpers |
+| [Flowtable](flowtable.md) | The fast path that lets forwarded flows skip most of the hook path |
 | [Traffic Control (tc/qdisc)](tc-qdisc.md) | Queuing disciplines, shaping, fq_codel |
 
 ### High performance & offload
