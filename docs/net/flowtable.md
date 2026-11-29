@@ -6,7 +6,7 @@ Source links point at Linux v7.4-rc3, the tree this page was checked against. Be
 
 ## What it does
 
-The kernel documentation describes the design: once the first packet of a flow has gone through the IP forwarding path, a rule can add the flow to a table ([nf_flowtable.rst:15-19][rst15]). A packet that finds a matching entry is transmitted without the classic forwarding path, and a packet that doesn't follows the classic path ([nf_flowtable.rst:20-26][rst20]). The lookup runs in a hook at ingress on the devices listed in the flowtable: [`nf_flow_offload_ip_hook()`][iphook] for IPv4 and [`nf_flow_offload_ipv6_hook()`][ip6hook] for IPv6, registered through the flowtable types ([nf_flow_table_inet.c:71-94][inet]).
+The kernel documentation describes the design: once the first packet of a flow has gone through the IP forwarding path, a rule can add the flow to a table ([nf_flowtable.rst:15-19][rst15]). A packet that finds a matching entry is transmitted without the classic forwarding path, and a packet that doesn't follows the classic path ([nf_flowtable.rst:20-26][rst20]). The lookup runs in a hook at ingress on the devices listed in the flowtable: [`nf_flow_offload_ip_hook()`][iphook] for IPv4 and [`nf_flow_offload_ipv6_hook()`][ip6hook] for IPv6, registered through the flowtable types ([nf_flow_table_inet.c:68-96][inet68]).
 
 ```
                    ingress hook
@@ -28,11 +28,11 @@ Which hooks a hit passes, from the source:
 
 - The tc ingress hook runs before the netfilter ingress hook where the flowtable sits ([dev.c:6290][dev6290], [dev.c:6298][dev6298]).
 - A software hit is transmitted with `dev_queue_xmit()` ([`__nf_flow_queue_xmit()`][xmit]), which runs the netfilter egress hook and tc egress ([dev.c:5024][dev5024], [dev.c:5032][dev5032]).
-- A hit whose route has an IPsec transform is transmitted with `dst_output()` ([`nf_flow_xmit_xfrm()`][xfrm]), which runs the postrouting hook ([xfrm4_output.c:33][xfrm4]).
+- A hit whose route has an IPsec transform is transmitted with `dst_output()` ([`nf_flow_xmit_xfrm()`][xfrm]), which runs the postrouting hook ([xfrm4_output.c:33][xfrm4], [xfrm6_output.c:114][xfrm6]). After the transform, `xfrm_output_resume()` runs the local-out hook and then postrouting again for the encapsulated packet ([xfrm_output.c:593][xfrmres]).
 
 The kernel documentation says "you do not see these packets from any of the Netfilter hooks coming after ingress" ([nf_flowtable.rst:22-23][rst22]). The source differs; see [Differences](#differences-from-nf_flowtablerst).
 
-The tc `ct` action uses the same infrastructure ([act_ct.c:55][actct55]). This page covers the nftables side.
+The tc `ct` action uses the same infrastructure ([act_ct.c:453][actct453] calls `flow_offload_add()`). This page covers the nftables side.
 
 ## Turning it on
 
@@ -53,10 +53,26 @@ table inet x {
 
 - **The statement.** `flow add @f` is evaluated by [`nft_flow_offload_eval()`][eval]. It is accepted only in a chain on the forward hook ([`nft_flow_offload_validate()`][validate]). The example rule matches IPv4 TCP.
 - **What a hit skips.** A hit is consumed with `NF_STOLEN` ([`nf_flow_queue_xmit()`][qxmit]), so the later packets of a flow that hit the table don't reach the prerouting and forward chains, and reach postrouting only for IPsec hits (above). The kernel documentation says the `counter` rule stops being updated ([nf_flowtable.rst:105-109][rst105]).
-- **Rule evaluation.** A rule that gives a packet a verdict earlier in the chain means `flow add` never runs for it. `flow add` returns no verdict when it adds the flow. On every other path it sets `NFT_BREAK` ([`nft_flow_offload_eval()`][eval]), which skips the rest of that rule and continues with the next rule ([nf_tables_core.c:292-295][nftcore]). So statements after `flow add` in the same rule run only for the packet that adds the flow.
-- **The `counter` flag.** Fast-path packets update conntrack's counters only if the flowtable has the `counter` flag ([nf_flow_table_ip.c:520][ctcount]; documented in [nf_flowtable.rst:165-181][rst165]). The update reaches only conntrack entries that have the accounting extension ([`nf_ct_acct_add()`][acctadd]), which is added when the sysctl `net.netfilter.nf_conntrack_acct` is set ([nf_conntrack_acct.h:36][acct], [nf_conntrack_core.c:1789][acctext], [sysctl][acctsysctl]).
-- **Priority.** The kernel documentation says to "make sure the flowtable priority is smaller than the nftables ingress chain hence the flowtable runs before in the pipeline" ([nf_flowtable.rst:99-103][rst99]). A hit returns `NF_STOLEN`, so an ingress chain that runs after the flowtable doesn't see it.
+- **Rule evaluation.** An earlier rule that accepts or drops the packet ends evaluation, so `flow add` never runs for it ([nf_tables_core.c:306][nftverdict]). `flow add` returns no verdict when it adds the flow. On every other path it sets `NFT_BREAK` ([`nft_flow_offload_eval()`][eval]), which skips the rest of that rule and continues with the next rule ([nf_tables_core.c:292-295][nftcore]). So statements after `flow add` in the same rule run only for the packet that adds the flow.
+- **The `counter` flag.** Fast-path packets update conntrack's counters only if the flowtable has the `counter` flag ([nf_flow_table_ip.c:520][ctcount]; documented in [nf_flowtable.rst:165-181][rst165]). The update reaches only conntrack entries that have the accounting extension ([`nf_ct_acct_add()`][acctfn]; the extension is added when the entry is created), which is added when the sysctl `net.netfilter.nf_conntrack_acct` is set ([nf_conntrack_acct.h:36][acct], [nf_conntrack_core.c:1789][acctext], [sysctl][acctsysctl]).
+- **Priority.** The kernel documentation says to "make sure the flowtable priority is smaller than the nftables ingress chain hence the flowtable runs before in the pipeline" ([nf_flowtable.rst:99-103][rst99]). A hit returns `NF_STOLEN`, which ends hook traversal ([nf_hook_slow()][nfstolen]), so an ingress chain that runs after the flowtable doesn't see it.
 - **Device list.** Path resolution follows VLAN, PPPoE and bridge devices down to the real device ([`nft_dev_fill_forward_path()`][fillpath]) and requires that device to be in the flowtable's list ([nf_flow_table_path.c:198][pathdev]). The check runs for both directions and is skipped for IPsec routes ([nf_flow_table_path.c:314-320][pathskip]). The kernel documentation says the real device is sufficient and the VLAN and PPPoE devices need not be listed ([nf_flowtable.rst:129-130][rst129]). Since v7.2 ([`871df5007eda`][c871df]), a failed path discovery or a device that isn't in the flowtable makes `flow add` give up. The commit message says "If forward path discovery fails for any reason or netdevice is not registered for this flowtable, then bail out to classic forwarding path rather than providing incomplete forwarding path."
+
+Two flowtable options appear in the kernel documentation: `counter` ([nf_flowtable.rst:165-181][rst165]) and `flags offload` ([nf_flowtable.rst:183-196][rst183]):
+
+```
+	flowtable f {
+		hook ingress priority 0; devices = { eth0, eth1 };
+		counter
+	}
+
+	flowtable f {
+		hook ingress priority 0; devices = { eth0, eth1 };
+		flags offload;
+	}
+```
+
+The kernel options are `CONFIG_NF_FLOW_TABLE` ([Kconfig:711][kcft]), `CONFIG_NF_FLOW_TABLE_INET` ([Kconfig:703][kcinet]) and `CONFIG_NFT_FLOW_OFFLOAD` ([Kconfig:504][kcnft]).
 
 ## How a flow gets in
 
@@ -67,9 +83,15 @@ table inet x {
 - **Confirmed.** The conntrack entry must be confirmed ([nft_flow_offload.c:102][evalconf]), which the header describes as "originating packet has left box" ([nf_conntrack_common.h:55][uapiconf]).
 - **Only once.** `test_and_set_bit(IPS_OFFLOAD_BIT, ...)` makes the first caller win ([nft_flow_offload.c:105][evalonce]).
 
-If all of that holds, [`nft_flow_route()`][route] resolves the path: it reuses the route of the packet being processed for one direction and looks up the reverse route ([nf_flow_table_path.c:305][pathrev]). Only the packet's own direction can carry an IPsec transform; [`b5964aac51e0`][cb596] says "the existing basic xfrm offload (which only works in one direction)". For routes without an IPsec transform the resolution also requires the egress device to be in the flowtable and, on an Ethernet device, a neighbour entry in a valid state (`NUD_VALID`, [nf_flow_table_path.c:61-77][pathnud]). [`flow_offload_alloc()`][alloc] then allocates the entry with a reference to the conntrack entry and the SNAT and DNAT flags, and [`flow_offload_add()`][add] inserts its two tuples, one per direction, into one resizable hash table. The comment in `flow_offload_add()` says garbage collection walks only the original-direction entries, so that one is inserted last.
+If all of that holds:
 
-For TCP, [`flow_offload_ct_tcp()`][cttcp] sets the "be liberal" flag on the conntrack entry; its comment says conntrack will not see all packets any more, so it can't validate the TCP window. In the flowtable files the flag is set only at [nft_flow_offload.c:45-46][liberal] and cleared nowhere; the tc `ct` action sets it too ([act_ct.c:441-442][actct441]).
+1. [`nft_flow_route()`][route] resolves the path. It reuses the route of the packet being processed for one direction and looks up the reverse route ([nf_flow_table_path.c:305][pathrev]).
+2. Only the packet's own direction can carry an IPsec transform. The reverse lookup does no IPsec lookup in IPv4 unless the flow key's protocol is set ([route.c:2984][route2984]), which `nft_flow_route()` doesn't do, and none in IPv6 ([ipv6/netfilter.c:102][v6route]). [`b5964aac51e0`][cb596] says "the existing basic xfrm offload (which only works in one direction)".
+3. For routes without an IPsec transform the resolution also requires the egress device to be in the flowtable and, on an Ethernet device, a neighbour entry in a valid state (`NUD_VALID`, [nf_flow_table_path.c:61-77][pathnud]).
+4. [`flow_offload_alloc()`][alloc] allocates the entry with a reference to the conntrack entry and the SNAT and DNAT flags.
+5. [`flow_offload_add()`][add] inserts the entry's two tuples, one per direction, into one resizable hash table. Its comment says garbage collection walks only the original-direction entries, so that one is inserted last.
+
+For TCP, [`flow_offload_ct_tcp()`][cttcp] sets the "be liberal" flag on the conntrack entry; its comment says conntrack will not see all packets any more, so it can "disable tcp window validation". In the flowtable files the flag is set only at [nft_flow_offload.c:45-46][liberal] and cleared nowhere; the tc `ct` action sets it too ([act_ct.c:441-442][actct441]).
 
 ## Transmit modes
 
@@ -94,17 +116,17 @@ The hook then transmits as described in [Transmit modes](#transmit-modes): [`nf_
 
 [`nf_flow_offload_ipv6_hook()`][ip6hook] does the same, with the hop limit in place of the TTL ([nf_flow_table_ip.c:1069][ip6ttl] checks it, [nf_flow_table_ip.c:1145][ip6dec] decrements it). The next header has to be TCP, UDP or GRE, so a packet with any extension header is a miss ([nf_flow_table_ip.c:1050-1067][ip6ext]). It strips IPv6-in-IPv6 tunnel headers since v7.0 ([`d98103575dcd`][cd9810]). Mixed-family tunnels are not supported: the IPv4 hook accepts only IPIP ([nf_flow_table_ip.c:331][ipip]), the IPv6 hook only IPv6-in-IPv6 ([nf_flow_table_ip.c:356][ip6ip6]), and [`d0107f381622`][cd0107] says IPv4 over IPv6 and SIT tunnel offloading "is not enabled yet".
 
-Packets that the hook doesn't take go to the classic path: fragments and packets with IPv4 options ([nf_flow_table_ip.c:230][frag]), a TTL or hop limit of 1 or less ([nf_flow_table_ip.c:253][ttl], [nf_flow_table_ip.c:1069][ip6ttl]), and GRE other than version 0 ([nf_flow_table_ip.c:270][gre0]).
+Packets that the hook doesn't take go to the classic path: fragments and packets with IPv4 options ([nf_flow_table_ip.c:230][frag]), a TTL or hop limit of 1 or less ([nf_flow_table_ip.c:253][ttl], [nf_flow_table_ip.c:1069][ip6ttl]), and GRE other than version 0 ([nf_flow_table_ip.c:270][gre0], [nf_flow_table_ip.c:1086][gre06]).
 
 ## How a flow leaves
 
-[`nf_flow_offload_work_gc()`][gcwork] re-queues itself one second after each run ([nf_flow_table_core.c:626][gcrequeue]) and removes entries that have been torn down. Teardown is triggered by:
+The garbage collector, [`nf_flow_offload_work_gc()`][gcwork], re-queues itself one second after each run ([nf_flow_table_core.c:626][gcrequeue]) and removes entries that have been torn down. Teardown is triggered by:
 
-- **A timeout.** Each entry has a deadline. A software hit pushes it out, at most once a second ([nf_flow_table_core.c:373][corelimit]); this also applies to flows that are closing. The default is 30 seconds for TCP ([nf_conntrack_proto_tcp.c:1658][tcpoff]) and UDP ([nf_conntrack_proto_udp.c:204][udpoff]), set by the sysctls `net.netfilter.nf_flowtable_tcp_timeout` and `net.netfilter.nf_flowtable_udp_timeout` ([nf_conntrack_standalone.c:789][sysctltcp], [nf_conntrack_standalone.c:839][sysctludp]), and 30 seconds for GRE, which has no sysctl ([`flow_offload_get_timeout()`][gettimeout], [nf_flow_table.h:209][flowtimeout]). For hardware flows, the collector asks the driver for statistics once less than 90% of the timeout remains and extends the deadline from the last-used time ([`nf_flow_offload_stats()`][hwstats], [`flow_offload_work_stats()`][hwstatwork]).
+- **A timeout.** Each entry has a deadline. A software hit pushes it out, at most once a second ([nf_flow_table_core.c:373][corelimit]); this also applies to flows that are closing (the refresh writes the deadline before it checks for `NF_FLOW_CLOSING`). The default is 30 seconds for TCP ([nf_conntrack_proto_tcp.c:1658][tcpoff]) and UDP ([nf_conntrack_proto_udp.c:204][udpoff]), set by the sysctls `net.netfilter.nf_flowtable_tcp_timeout` and `net.netfilter.nf_flowtable_udp_timeout` ([nf_conntrack_standalone.c:789][sysctltcp], [nf_conntrack_standalone.c:839][sysctludp]), and 30 seconds for GRE, which has no sysctl ([`flow_offload_get_timeout()`][gettimeout], [nf_flow_table.h:209][flowtimeout]). For hardware flows, the collector asks the driver for statistics once less than 90% of the timeout remains and extends the deadline from the last-used time ([`nf_flow_offload_stats()`][hwstats], [`flow_offload_work_stats()`][hwstatwork]).
 - **A dying conntrack entry**, checked by `nf_ct_is_dying()` ([`nf_flow_offload_gc_step()`][gcstep]); lookups also miss ([`flow_offload_lookup()`][lookup]).
 - **A stale route**, for flows that keep one. The collector checks this since v7.3 ([`edd51a233438`][cedd51]); the hook checks it too ([`nf_flow_offload_forward()`][forward]).
-- **A missing output device, or a neighbour lookup error.** The hook tears the flow down and drops that packet ([nf_flow_table_ip.c:870-880][neigherr]). A missing neighbour entry is created by the lookup, so only a failure to create it counts.
-- **A device going down.** The `NETDEV_DOWN` notifier ([nft_flow_offload.c:248][notifier]) calls [`nf_flow_table_cleanup()`][cleanup], which tears down the flows that enter through that device ([`nf_flow_table_do_cleanup()`][docleanup]).
+- **A missing output device, or a neighbour lookup error.** The hook tears the flow down and drops that packet ([nf_flow_table_ip.c:870-880][neigherr]). A missing neighbour entry is created by the lookup ([`ip_neigh_gw4()`][neigh4]), so only a failure to create it counts.
+- **A device going down.** The `NETDEV_DOWN` notifier ([nft_flow_offload.c:248][notifier]) calls [`nf_flow_table_cleanup()`][cleanup], which tears down the flows that use that device in either direction ([`nf_flow_table_do_cleanup()`][docleanup]).
 - **Deleting the flowtable** ([`nf_flow_table_free()`][free]).
 
 **TCP FIN and RST** don't end the flow at once (since v6.14, [`fdbaf5163331`][cfdbaf]). [`nf_flow_state_check()`][state] marks the flow `NF_FLOW_CLOSING` and the packet still takes the fast path; the collector removes a hardware entry early ([`nf_flow_offload_gc_step()`][gcstep]). Software hits keep pushing the deadline, so the flow leaves when the timeout expires after the last packet, and [`flow_offload_fixup_ct()`][fixup] then gives conntrack the close state and timeout. A later SYN on a closing flow tears it down at once, sets the conntrack state to close and sends that packet to the classic path ([`nf_flow_state_check()`][state], [`flow_offload_fixup_tcp()`][fixtcp]).
@@ -131,26 +153,26 @@ The kernel documentation says a flowtable can offload flows to a device that sup
 The driver interface is the tc flow-block interface:
 
 - **Binding.** Registering a flowtable's ingress hook on a device first calls the flowtable type's `setup` callback, [`nf_flow_table_offload_setup()`][setup] ([nf_tables_api.c:9068][apisetup]). Without `flags offload` it only sets up the XDP path ([nf_flow_table_offload.c:1279-1280][offsetup]); XDP programs can then look the table up with [`bpf_xdp_flow_lookup`][bpf] ([`391bb6594fd3`][c391bb], v6.11). With `flags offload`, if the device has `ndo_setup_tc` the flowtable calls it with `TC_SETUP_FT` ([`nf_flow_table_offload_cmd()`][offcmd]); otherwise it uses the indirect-block path `flow_indr_dev_setup_offload()` ([`nf_flow_table_indr_offload_cmd()`][indrcmd]). The driver's callback is added to the flowtable's block ([nf_flow_table_offload.c:1193][splice]).
-- **Per flow.** [`nf_flow_offload_tuple()`][offtuple] calls every callback with `TC_SETUP_CLSFLOWER` and a `flow_cls_offload` request, the request type tc flower uses. The command is `FLOW_CLS_REPLACE` to add a flow (with a flow rule: match keys plus actions such as header rewrites), `FLOW_CLS_DESTROY` or `FLOW_CLS_STATS`.
-- **In-tree drivers that handle `TC_SETUP_FT`** as of v7.4-rc3: the mlx5 representor code ([rep/tc.c:261][mlx5]), the MediaTek Ethernet and WED drivers ([mtk_ppe_offload.c:674][mtkppe], [mtk_wed.c:2790][mtkwed]), the mt76 Wi-Fi driver ([npu.c:385][mt76]) and the Airoha Ethernet driver ([airoha_eth.c:3674][airoha]). DSA user ports pass the command to the conduit device ([dsa/user.c:1729][dsa]). `netdevsim` returns 0 and registers no callback ([netdevsim/tc.c:92][netdevsim]).
+- **Per flow.** [`nf_flow_offload_tuple()`][offtuple] calls every callback with `TC_SETUP_CLSFLOWER` and a `flow_cls_offload` request, the request type tc flower uses. The command is `FLOW_CLS_REPLACE` to add a flow (with a flow rule built by [`nf_flow_rule_route_ipv4()`][rulefn] and [`nf_flow_rule_match()`][rulematch]: match keys plus actions), `FLOW_CLS_DESTROY` or `FLOW_CLS_STATS`.
+- **In-tree drivers that handle `TC_SETUP_FT`** as of v7.4-rc3: the mlx5 representor code ([rep/tc.c:261][mlx5], [rep/tc.c:675][mlx5ind]), the MediaTek Ethernet and WED drivers ([mtk_ppe_offload.c:674][mtkppe], [mtk_wed.c:2790][mtkwed]), the mt76 Wi-Fi driver ([npu.c:385][mt76]) and the Airoha Ethernet driver ([airoha_eth.c:3674][airoha]). DSA user ports pass the command to the conduit device ([dsa/user.c:1729][dsa]). `netdevsim` returns 0 and registers no callback ([netdevsim/tc.c:92][netdevsim]).
 
 Behaviour with `flags offload`, from the source:
 
-- A device that can't offload makes the flowtable fail to load for devices present when it is created: the `setup` error is returned before the hook is registered ([nf_tables_api.c:9068][apisetup]). A change of the `offload` flag on an existing flowtable is rejected with `-EOPNOTSUPP` ([nf_tables_api.c:9200-9203][apitoggle]).
-- Every Ethernet-device path except the IPsec direction uses direct mode ([nf_flow_table_path.c:194-196][pathhw]), so a flow without a tunnel caches no route.
+- A device that can't offload makes creating the flowtable, or adding the device to it, fail: the `setup` error is returned before the hook is registered ([nf_tables_api.c:9068][apisetup], [nf_tables_api.c:9104-9106][apiregall]). A device that registers later is handled by the netdev notifier, which returns `NOTIFY_BAD` when registering the hook fails ([nf_tables_api.c:9889][apinotif]). A change of the `offload` flag on an existing flowtable is rejected with `-EOPNOTSUPP` ([nf_tables_api.c:9200-9203][apitoggle]).
+- A direction that goes through a valid Ethernet device uses direct mode ([nf_flow_table_path.c:194-196][pathhw]), so a direction without a tunnel caches no route. The IPsec direction still caches its route ([nf_flow_table_core.c:143-147][corexfrm]).
 - A hardware add that fails isn't reported. The flow stays in software with `NF_FLOW_HW` set, `[HW_OFFLOAD]` is set if the driver accepted at least one direction ([`flow_offload_rule_add()`][ruleadd], [`flow_offload_work_add()`][workadd]), and the add is queued again on later software hits, at most once a second and not for closing flows ([nf_flow_table_core.c:373-383][corelimit]).
 - Flows through an IPIP or IPv6-in-IPv6 tunnel stay in software ([`nf_flow_offload_unsupported()`][unsup]; [`6c5dcab95f4c`][c6c5d], v7.2).
 - The collector skips an entry whose hardware work is still queued ([nf_flow_table_core.c:581][gcpending]).
 
 ## Inspecting
 
-- **Conntrack listing.** `conntrack -L` shows `[OFFLOAD]` for software flows and `[HW_OFFLOAD]` for hardware flows ([nf_flowtable.rst:111-113][rst111], [nf_flowtable.rst:202-206][rst202]). `/proc/net/nf_conntrack` prints the same tags ([nf_conntrack_standalone.c:364-366][proctag]).
+- **Conntrack listing.** `conntrack -L` shows `[OFFLOAD]` for software flows and `[HW_OFFLOAD]` for hardware flows ([nf_flowtable.rst:111-113][rst111], [nf_flowtable.rst:202-206][rst202]). `/proc/net/nf_conntrack` (with `CONFIG_NF_CONNTRACK_PROCFS`, [nf_conntrack_standalone.c:34][kcprocfs]) prints the same tags ([nf_conntrack_standalone.c:364-366][proctag]).
 - **What offloaded entries omit.** ctnetlink skips the timeout and protocol info ([nf_conntrack_netlink.c:579][nlnk]), and `/proc/net/nf_conntrack` skips the timeout and the TCP state ([nf_conntrack_standalone.c:339][procnf], [`tcp_print_conntrack()`][tcpprint]).
-- **Statistics.** With `CONFIG_NF_FLOW_TABLE_PROCFS` ([Kconfig:721][kconfig]), [`/proc/net/stat/nf_flowtable`][procfs] shows per-CPU counters of pending hardware add, delete and stats work. They are incremented when work is queued and decremented when it completes ([nf_flow_table_offload.c:1047-1077][statinc]). There are no hit or miss counters.
+- **Statistics.** With `CONFIG_NF_FLOW_TABLE_PROCFS` ([Kconfig:721][kconfig]), [`/proc/net/stat/nf_flowtable`][procfs] shows per-CPU counters of pending hardware add, delete and stats work; the file is created at [nf_flow_table_procfs.c:71][procfscreate] and its show function prints only those three columns. They are incremented when work is queued and decremented when it completes ([nf_flow_table_offload.c:1047-1077][statinc]). There are no hit or miss counters.
 
 ## Limits
 
-- **Rule changes.** Removing a rule runs the expression's `deactivate` and `destroy` callbacks, which release its references to the flowtable and to conntrack and don't touch flow entries ([nft_flow_offload.c:185-206][deact]). A hit never reaches the forward chain, and a software hit pushes the deadline out ([`flow_offload_refresh()`][refresh]). Only the stored NAT rewrite is applied to a hit ([`nf_flow_offload_forward()`][forward]). The ways a flow leaves are listed in [How a flow leaves](#how-a-flow-leaves).
+- **Rule changes.** Removing a rule runs the expression's `deactivate` and `destroy` callbacks, which release the expression's use of the flowtable and its conntrack hook registration for the netns, and don't touch flow entries ([nft_flow_offload.c:185-206][deact]). A hit never reaches the forward chain, and a software hit pushes the deadline out ([`flow_offload_refresh()`][refresh]). Only the stored NAT rewrite is applied to a hit ([`nf_flow_offload_forward()`][forward]). So a flow already in the table keeps being forwarded after the `flow add` rule is removed or a drop rule is added, as long as packets keep arriving. The ways a flow leaves are listed in [How a flow leaves](#how-a-flow-leaves).
 - **Cache.** The kernel documentation says the table behaves like a cache and that entries might get stale if the destination MAC address or the egress device changes, which "might be a problem" with software mode combined with bridging and IP forwarding, and with hardware offload ([nf_flowtable.rst:214-222][rst214]).
 - **IPsec.** A packet that carries a security path never triggers an add ([`nft_flow_offload_skip()`][skip]). In the direction whose route has an IPsec transform the device-list and neighbour checks are skipped ([nf_flow_table_path.c:314-320][pathskip]); the other direction gets them like any other flow.
 - **ip6gre.** The commit that extended the GRE timeout, [`46ecda278f6e`][c46ecd], says `ip6gre` tunnels with the default encapsulation limit carry a Destination Options header before GRE, which the flowtable doesn't parse, so every packet of the flow takes the classic path.
@@ -166,7 +188,7 @@ The software flow table was committed on 8 January 2018 ([`ac2a66665e23`][cac2a]
 
 Hardware offload reached the tree in v5.5 through the tc flow-block interface rather than through the dedicated `ndo` hooks proposed in the RFC. Pablo Neira Ayuso added it in [`c29f74e0df7a`][cc29f], which called `ndo_setup_tc` with `TC_SETUP_BLOCK` and the callbacks with `TC_SETUP_FT`. The arrangement described above came from two fixes by wenxu in the same release, [`ee1bcfe01251`][cee1b] and [`e052901991ae`][ce052]. wenxu added the indirect path in [`b5140a36da78`][cb514] (v5.7).
 
-**GRE timeout history.** The conntrack timeout extension was reworked in [`03428ca5cee9`][c0342] (v6.14), but it never took effect until [`53b3e60edb67`][c53b3] (v7.2): it compared a relative value with the absolute `ct->timeout`, so the update never succeeded. It also did not handle GRE. Once a GRE entry's timeout fell below five minutes it hit a `WARN_ON_ONCE()`, and from v7.2, when the update started to succeed, the default branch set the timeout to one jiffy; [`46ecda278f6e`][c46ecd] (v7.4-rc3) says "the default branch sets the new timeout to 1 jiffy, so the conntrack entry expires right away" and extends GRE like UDP. The two fixes, `53b3e60edb67` and `46ecda278f6e`, carry `Cc: stable`, so the mainline release numbers above are not the only ones with the fix. The packets that bring a GRE entry's timeout down are those that still go through conntrack; the commit message gives packets with a TTL of 1 or less as an example.
+**GRE timeout history.** The conntrack timeout extension was reworked in [`03428ca5cee9`][c0342] (v6.14), but it never took effect until [`53b3e60edb67`][c53b3] (v7.2): it compared a relative value with the absolute `ct->timeout`, so the update never succeeded. It also did not handle GRE. Once a GRE entry's timeout fell below five minutes it hit a `WARN_ON_ONCE()`. The default branch, `new_timeout = true` (one jiffy) in `03428ca5cee9`, took effect once `53b3e60edb67` made the update succeed. [`46ecda278f6e`][c46ecd] (v7.4-rc3) says "the default branch sets the new timeout to 1 jiffy, so the conntrack entry expires right away" and extends GRE like UDP. Both fixes carry `Cc: stable@vger.kernel.org`. The packets that bring a GRE entry's timeout down are those that still go through conntrack; the commit message gives packets with a TTL of 1 or less as an example.
 
 ## Differences from `nf_flowtable.rst`
 
@@ -193,14 +215,16 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 - [nftables vs iptables](nftables-iptables.md) — how to write the ruleset
 
 [acct]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/net/netfilter/nf_conntrack_acct.h?h=v7.4-rc3#n36
-[acctadd]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_core.c?h=v7.4-rc3#n929
 [acctext]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_core.c?h=v7.4-rc3#n1789
+[acctfn]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_core.c?h=v7.4-rc3#n924
 [acctsysctl]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_standalone.c?h=v7.4-rc3#n691
 [actct441]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/sched/act_ct.c?h=v7.4-rc3#n441
-[actct55]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/sched/act_ct.c?h=v7.4-rc3#n55
+[actct453]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/sched/act_ct.c?h=v7.4-rc3#n453
 [add]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n335
 [airoha]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/ethernet/airoha/airoha_eth.c?h=v7.4-rc3#n3674
 [alloc]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n53
+[apinotif]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?h=v7.4-rc3#n9889
+[apiregall]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?h=v7.4-rc3#n9104
 [apisetup]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?h=v7.4-rc3#n9068
 [apitoggle]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?h=v7.4-rc3#n9200
 [bpf]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_bpf.c?h=v7.4-rc3#n59
@@ -236,6 +260,7 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [corefix]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n250
 [coregre]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n240
 [corelimit]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n373
+[corexfrm]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n143
 [ctcount]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n520
 [cttcp]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n41
 [deact]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n185
@@ -265,11 +290,12 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [gcwork]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n620
 [gettimeout]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n316
 [gre0]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n270
+[gre06]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n1086
 [grekey]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_gre.c?h=v7.4-rc3#n226
 [hwstats]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1149
 [hwstatwork]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1011
 [indrcmd]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1239
-[inet]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_inet.c?h=v7.4-rc3#n71
+[inet68]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_inet.c?h=v7.4-rc3#n68
 [ip6dec]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n1145
 [ip6ext]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n1050
 [ip6hook]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n1233
@@ -277,19 +303,27 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [ip6ttl]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n1069
 [iphook]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n904
 [ipip]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n331
+[kcft]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/Kconfig?h=v7.4-rc3#n711
+[kcinet]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/Kconfig?h=v7.4-rc3#n703
+[kcnft]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/Kconfig?h=v7.4-rc3#n504
 [kconfig]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/Kconfig?h=v7.4-rc3#n721
+[kcprocfs]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_standalone.c?h=v7.4-rc3#n34
 [liberal]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n45
 [lookup]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n408
 [lwn1]: https://lwn.net/Articles/738214/
 [lwn2]: https://lwn.net/Articles/742164/
 [mlx5]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/ethernet/mellanox/mlx5/core/en/rep/tc.c?h=v7.4-rc3#n261
+[mlx5ind]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/ethernet/mellanox/mlx5/core/en/rep/tc.c?h=v7.4-rc3#n675
 [mt76]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/wireless/mediatek/mt76/npu.c?h=v7.4-rc3#n385
 [mtkppe]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/ethernet/mediatek/mtk_ppe_offload.c?h=v7.4-rc3#n674
 [mtkwed]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/ethernet/mediatek/mtk_wed.c?h=v7.4-rc3#n2790
 [mtu]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n289
+[neigh4]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/net/route.h?h=v7.4-rc3#n408
 [neigherr]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n870
 [netdevsim]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/net/netdevsim/tc.c?h=v7.4-rc3#n92
+[nfstolen]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/core.c?h=v7.4-rc3#n649
 [nftcore]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_core.c?h=v7.4-rc3#n292
+[nftverdict]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_core.c?h=v7.4-rc3#n306
 [nlnk]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_netlink.c?h=v7.4-rc3#n579
 [notifier]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n248
 [offcmd]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1252
@@ -303,11 +337,13 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [pathrev]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_path.c?h=v7.4-rc3#n305
 [pathskip]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_path.c?h=v7.4-rc3#n314
 [procfs]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_procfs.c?h=v7.4-rc3#n43
+[procfscreate]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_procfs.c?h=v7.4-rc3#n71
 [procnf]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_standalone.c?h=v7.4-rc3#n339
 [proctag]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_standalone.c?h=v7.4-rc3#n364
 [qxmit]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n822
 [refresh]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n367
 [route]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_path.c?h=v7.4-rc3#n272
+[route2984]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/route.c?h=v7.4-rc3#n2984
 [rst]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/nf_flowtable.rst?h=v7.4-rc3
 [rst10]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/nf_flowtable.rst?h=v7.4-rc3#n10
 [rst105]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/nf_flowtable.rst?h=v7.4-rc3#n105
@@ -329,6 +365,8 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [rst87]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/nf_flowtable.rst?h=v7.4-rc3#n87
 [rst99]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/nf_flowtable.rst?h=v7.4-rc3#n99
 [ruleadd]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n957
+[rulefn]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n743
+[rulematch]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n94
 [setup]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1271
 [skip]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n24
 [splice]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1193
@@ -348,10 +386,13 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [uapiseq]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/netfilter/nf_conntrack_common.h?h=v7.4-rc3#n70
 [udpoff]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_udp.c?h=v7.4-rc3#n204
 [unsup]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n1105
+[v6route]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/netfilter.c?h=v7.4-rc3#n102
 [validate]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_flow_offload.c?h=v7.4-rc3#n138
 [workadd]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_offload.c?h=v7.4-rc3#n973
 [xfrm]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n300
 [xfrm4]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/xfrm4_output.c?h=v7.4-rc3#n33
+[xfrm6]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/xfrm6_output.c?h=v7.4-rc3#n114
+[xfrmres]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/xfrm/xfrm_output.c?h=v7.4-rc3#n593
 [xmit]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n776
 [xmit4]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n838
 [xmittype]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_path.c?h=v7.4-rc3#n19
