@@ -180,7 +180,7 @@ The comment in [`nf_flow_table_extend_ct_timeout()`][ext] calls the value "an ar
 - **TCP state.** It keeps the last conntrack state, or sets close if the flow was closing, and clears the recorded maximum window and the max-ack flag; the code comment says that otherwise conntrack's TCP reset validation would fail ([`flow_offload_fixup_tcp()`][fixtcp]).
 - **Timeout.** TCP and UDP flows have the conntrack timeout lowered to the normal value for their state, less the flowtable timeout if the flow expired; a closing TCP flow gets the close timeout unconditionally ([nf_flow_table_core.c:250-252][corefix]).
 - **Established TCP.** Except for a closing TCP flow, the timeout is only lowered, so an established TCP entry, whose default timeout is five days ([nf_conntrack_proto_tcp.c:64][tcp5d]), keeps the timeout it has left (a day or less, unless a packet of the flow went through conntrack while it was in the table) until a packet goes through conntrack again.
-- **Next conntrack packet.** When conntrack processes another packet of the flow, its TCP tracker can set the timeout again; the choice is made in [nf_conntrack_proto_tcp.c:1325-1340][tcpstate2] and applied at [nf_conntrack_proto_tcp.c:1381][tcprefresh]. Entries with a fixed timeout are left alone ([`__nf_ct_refresh_acct()`][refreshacct], [nf_conntrack_core.c:2094-2096][refreshfix]).
+- **Next conntrack packet.** When conntrack processes another packet of a TCP flow, its TCP tracker can set the timeout again, for example with the refresh at [nf_conntrack_proto_tcp.c:1381][tcprefresh]. That refresh leaves entries with a fixed timeout alone ([`__nf_ct_refresh_acct()`][refreshacct], [nf_conntrack_core.c:2094-2096][refreshfix]).
 - **GRE.** GRE flows return before any timeout change ([nf_flow_table_core.c:240-241][coregre]).
 
 ## Hardware offload
@@ -455,7 +455,6 @@ The kernel documentation was last updated with new content in March 2021 (v5.13,
 [tcpoff]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?h=v7.4-rc3#n1658
 [tcpprint]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?h=v7.4-rc3#n266
 [tcprefresh]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?h=v7.4-rc3#n1381
-[tcpstate2]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?h=v7.4-rc3#n1325
 [tcpto]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n479
 [tear]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_core.c?h=v7.4-rc3#n399
 [ttl]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_flow_table_ip.c?h=v7.4-rc3#n253
