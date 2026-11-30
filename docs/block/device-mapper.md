@@ -90,7 +90,7 @@ flowchart LR
     T -- "devices list<br/>(via dm_dev_internal)" --> DD
 ```
 
-The `mapped_device` holds the table pointer, the disk and the list of bios that arrived during a suspend ([dm-core.h:60][core60], [dm-core.h:78][core78], [dm-core.h:97][core97]). A `dm_table` holds its type, the index, the `highs` and `targets` arrays and the list of devices it uses ([dm-core.h:189-217][core189]). A `dm_target` has its table, its type and a `private` pointer for the target's own state ([device-mapper.h:312-318][dmh312], [device-mapper.h:358][dmh358]); a `dm_dev` is what `dm_get_device()` returns ([device-mapper.h:173-179][dmh173]); the table's list holds one `dm_dev_internal` per device, which has a reference count and a pointer to its `dm_dev` ([dm.h:41-45][mdh41], [dm-table.c:388-395][dmt388]).
+The `mapped_device` holds the table pointer, the disk and the list of deferred bios, which holds the bios that arrived during a suspend ([dm.c:669-676][dm669]) and also re-queued I/O ([dm.c:887][dm887]) ([dm-core.h:60][core60], [dm-core.h:78][core78], [dm-core.h:97][core97]). A `dm_table` holds its type, the index, the `highs` and `targets` arrays and the list of devices it uses ([dm-core.h:189-217][core189]). A `dm_target` has its table, its type and a `private` pointer for the target's own state ([device-mapper.h:312-318][dmh312], [device-mapper.h:358][dmh358]); a `dm_dev` is what `dm_get_device()` returns ([device-mapper.h:173-179][dmh173]); the table's list holds one `dm_dev_internal` per device, which has a reference count and a pointer to its `dm_dev` ([dm.h:41-45][mdh41], [dm-table.c:388-395][dmt388]).
 
 The core keeps its own structures private. The header says that targets "must \_not\_ deference a mapped_device or dm_table to directly access their members" ([dm-core.h:35-39][core35]).
 
@@ -319,7 +319,7 @@ Thin provisioning uses two target types ([dm-thin.c:4109-4110][thin4109], [dm-th
 
     Sources: pool ([thin-provisioning.rst:104-106][thinrst104]), thin device ([thin-provisioning.rst:165-175][thinrst165]), snapshot ([thin-provisioning.rst:192-194][thinrst192]).
 
-The data block size must be at least 64 KB, at most 1 GB, and a multiple of 64 KB ([dm-thin.c:41-46][thin41], [dm-thin.c:3342-3345][thin3342]). According to the commit that added the target, many virtual devices are stored on the same data volume, and snapshots can be taken of snapshots (see [Snapshots](#snapshots)). A pool is managed with messages: `create_thin`, `create_snap`, `delete`, `set_transaction_id`, `reserve_metadata_snap` and `release_metadata_snap` ([dm-thin.c:3855-3871][thin3855]).
+The data block size must be at least 64 KB, at most 1 GB, and a multiple of 64 KB ([dm-thin.c:41-46][thin41], [dm-thin.c:3342-3345][thin3342]). According to [the commit that added the target][c991d9fa02da0], many virtual devices are stored on the same data volume, and snapshots can be taken of snapshots (see [Snapshots](#snapshots)). A pool is managed with messages: `create_thin`, `create_snap`, `delete`, `set_transaction_id`, `reserve_metadata_snap` and `release_metadata_snap` ([dm-thin.c:3855-3871][thin3855]).
 
 ### Metadata
 
@@ -352,11 +352,12 @@ flowchart TD
     W -- "other bios" --> D{"block state"}
     D -- "mapped, not shared" --> R2["remap_and_issue() from the worker<br/>(thin_bio_map() already<br/>returned DM_MAPIO_SUBMITTED)"]
     D -- "shared, write with data" --> S["break_sharing:<br/>allocate a block,<br/>copy unless whole-block write"]
-    D -- "shared, read" --> RR["remap to the shared block"]
+    D -- "shared, read<br/>or empty flush" --> RR["remap to the shared block"]
     D -- "not mapped, read" --> Z["zero-fill, or read<br/>from the external origin"]
     D -- "not mapped, write with data" --> P["allocate a data block"]
+    D -- "not mapped, empty flush" --> RF["remap without provisioning"]
     P --> Q{"external<br/>origin?"}
-    Q -- yes --> E["copy from the origin<br/>(not for a whole-block write;<br/>zeroed past the origin's end,<br/>if zeroing is on)"]
+    Q -- yes --> E["copy from the origin<br/>(not for a whole-block write;<br/>zeroed past the origin's end,<br/>if zeroing is on and the<br/>write is not whole-block)"]
     Q -- no --> F["zero the block unless the<br/>write covers all of it<br/>or zeroing is off"]
     S --> M["insert mapping<br/>release held bios"]
     E --> M
@@ -460,7 +461,7 @@ What each mode does with a bio:
 | `PM_WRITE` | metadata may be changed | Served normally |
 | `PM_OUT_OF_DATA_SPACE` | metadata may be changed, though data may not be allocated | Uses the read-only handlers for bios and cells; discards and prepared mappings keep their write-mode handlers ([dm-thin.c:2602-2607][thin2602]); a bio that is unserviceable is held on a retry list unless `error_if_no_space` is set ([dm-thin.c:1600-1601][thin1600], [dm-thin.c:1614-1623][thin1614]) |
 | `PM_OUT_OF_METADATA_SPACE` | like read-only, but may switch back to write on a metadata resize; reported as read-only | Same bio path as `PM_READ_ONLY` ([dm-thin.c:2580-2587][thin2580]); an unserviceable bio fails with an I/O error ([dm-thin.c:1603-1606][thin1603]) |
-| `PM_READ_ONLY` | metadata may not be changed | A read or write to a mapped block is remapped, except a write with data to a shared block; a discard is completed without being remapped ([dm-thin.c:2584-2586][thin2583]); a read of an unmapped block is zero-filled (or read from the external origin); a write with data to a shared block, and any write to an unmapped block, is unserviceable and fails; an empty flush to a shared block is remapped ([dm-thin.c:2032-2063][thin2032]) |
+| `PM_READ_ONLY` | metadata may not be changed | A read or write to a mapped block is remapped, except a write with data to a shared block; a discard is completed without being remapped ([dm-thin.c:2583-2586][thin2583]); a read of an unmapped block is zero-filled (or read from the external origin); a write with data to a shared block, and any write to an unmapped block, is unserviceable and fails; an empty flush to a shared block is remapped ([dm-thin.c:2032-2063][thin2032]) |
 | `PM_FAIL` | all I/O fails | Every bio to a thin device fails, except that a thin device in requeue mode ends it with `BLK_STS_DM_REQUEUE` instead ([dm-thin.c:2731-2740][thin2731]); bios to the pool device itself are still remapped to the data device in every mode ([dm-thin.c:3438-3450][thin3438]) |
 
 When free data blocks drop to the low water mark the pool raises an event on the device once, until the flag is cleared again on resume ([dm-thin.c:3636][thin3636]; set at [dm-thin.c:1501-1510][thin1501]). An event increments the device's event counter and wakes anything waiting on it ([dm.c:2443-2457][dm2443]). `alloc_data_block()` tries a commit before giving up on an empty pool ([dm-thin.c:1530-1548][thin1530]). A code comment says that a frequently seen `PM_OUT_OF_DATA_SPACE` means the low water mark should be adjusted ([dm-thin.c:2594-2600][thin2594]).
@@ -613,7 +614,7 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 [cache1679]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1679
 [cache1690]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1690
 [cache1705]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1705
-[cache1719]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1719
+[cache1719]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1716
 [cache1715]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1715
 [cache1737]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1737
 [cache1745]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1745
@@ -901,3 +902,5 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 [dm576]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n577
 [cache1144]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1144
 [cache1252]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1252
+[dm669]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n669
+[dm887]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n887
