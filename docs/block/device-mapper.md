@@ -2,7 +2,7 @@
 
 > How the kernel builds a virtual block device from a table of ranges, and what the linear, thin-provisioning and cache targets do with it
 
-Source links point at Linux v7.4-rc5, the tree this page was checked against. Release numbers are mainline releases. Dates are author dates for commits and the dates shown on the page for LWN postings.
+Source links point at Linux v7.3, the tree this page was checked against. Release numbers are mainline releases. Dates are author dates for commits and the dates shown on the page for LWN postings.
 
 **Find your way**
 
@@ -18,7 +18,7 @@ Source links point at Linux v7.4-rc5, the tree this page was checked against. Re
 
 ## What it is
 
-A device-mapper device is a block device whose I/O is handled by the device-mapper core instead of a hardware driver. What the device does with an I/O is set by its *table*: a list of ranges of the device's sectors, each handled by a *target*. A range is added with a start, a length, a target type name and a parameter string ([`dm_table_add_target()`][dmt686]), and the target's constructor receives the parameters split into arguments ([dm-table.c:759-765][dmt759]).
+A device-mapper device is a block device whose I/O is handled by the device-mapper core instead of a hardware driver. What the device does with an I/O is set by its *table*: a list of ranges of the device's sectors, each handled by a *target*. A range is added with a start, a length, a target type name and a parameter string ([`dm_table_add_target()`][dmt670]), and the target's constructor receives the parameters split into arguments ([dm-table.c:743-749][dmt743]).
 
 ```
                 mapped device (one gendisk, one table)
@@ -61,17 +61,17 @@ Where a mapped device sits when a bio arrives:
           lower block device(s)
 ```
 
-The steps are the ones in [dm.c:2085-2104][dm2085] (find the table, split and process), [dm.c:1736][dm1736] and [dm.c:1767][dm1767] (find the target, allocate the clone), [dm.c:1435][dm1435] (the target's `map`) and [dm.c:1386][dm1386] (submit the remapped clone).
+The steps are the ones in [dm.c:2080-2099][dm2080] (find the table, split and process), [dm.c:1736][dm1736] and [dm.c:1767][dm1767] (find the target, allocate the clone), [dm.c:1435][dm1435] (the target's `map`) and [dm.c:1386][dm1386] (submit the remapped clone).
 
-A device is either *bio-based* or *request-based* (see [below](#bio-based-and-request-based-devices)). A bio-based device gets `dm_submit_bio()` as its `.submit_bio` ([dm.c:3813][dm3813]); a request-based device gets a different set of operations ([dm.c:2624][dm2624]) that has no `.submit_bio` ([dm.c:3825-3832][dm3825]). Unless a section says otherwise, this page describes bio-based devices.
+A device is either *bio-based* or *request-based* (see [below](#bio-based-and-request-based-devices)). A bio-based device gets `dm_submit_bio()` as its `.submit_bio` ([dm.c:3804][dm3804]); a request-based device gets a different set of operations ([dm.c:2610][dm2610]) that has no `.submit_bio` ([dm.c:3816-3823][dm3816]). Unless a section says otherwise, this page describes bio-based devices.
 
 [dm-verity](dm-verity.md) and [dm-crypt](../security/dm-crypt.md) are other targets and have their own pages. This page covers the core and three targets that show its range.
 
 !!! info "Terms used on this page"
     - **bio**: the block layer's I/O descriptor; see [bio and request structures](bio-request.md).
     - **clone**: a copy of a bio made by the core for one target, from `bio_alloc_clone()` ([dm.c:626][dm626]).
-    - **flush and FUA**: `REQ_PREFLUSH` is a "request for cache flush" ([blk_types.h:401][blk401]) and `REQ_FUA` is "forced unit access" ([blk_types.h:400][blk400]). `op_is_flush()` is true for either ([blk_types.h:477-480][blk477]).
-    - **`REQ_NOWAIT` and read-ahead**: `REQ_NOWAIT` means "Don't wait if request will block" ([blk_types.h:404][blk404]); `REQ_RAHEAD` means "read ahead, can fail anytime" ([blk_types.h:402][blk402]).
+    - **flush and FUA**: `REQ_PREFLUSH` is a "request for cache flush" ([blk_types.h:395][blk395]) and `REQ_FUA` is "forced unit access" ([blk_types.h:394][blk394]). `op_is_flush()` is true for either ([blk_types.h:469-472][blk469]).
+    - **`REQ_NOWAIT` and read-ahead**: `REQ_NOWAIT` means "Don't wait if request will block" ([blk_types.h:398][blk398]); `REQ_RAHEAD` means "read ahead, can fail anytime" ([blk_types.h:396][blk396]).
     - **SRCU**: a read-side locking scheme whose readers may sleep; see [SRCU](../locking/srcu.md). The core uses it to find out when no thread is still using an old table.
     - **gendisk**: the kernel's structure for a disk; each mapped device owns one ([dm-core.h:78][core78]).
 
@@ -87,10 +87,10 @@ flowchart LR
     MD -- "map (__rcu pointer,<br/>read under SRCU)" --> T
     T -- "one per range" --> TG
     TG -- "type" --> TT
-    T -- "devices list<br/>(via dm_dev_internal, dm_dev_ref)" --> DD
+    T -- "devices list<br/>(via dm_dev_internal)" --> DD
 ```
 
-The `mapped_device` holds the table pointer, the disk and the list of bios that arrived during a suspend ([dm-core.h:60][core60], [dm-core.h:78][core78], [dm-core.h:97][core97]). A `dm_table` holds its type, the index, the `highs` and `targets` arrays and the list of devices it uses ([dm-core.h:189-217][core189]). A `dm_target` has its table, its type and a `private` pointer for the target's own state ([device-mapper.h:312-318][dmh312], [device-mapper.h:358][dmh358]); a `dm_dev` is what `dm_get_device()` returns ([device-mapper.h:173-179][dmh173]); the table's list holds one `dm_dev_internal` per device, which holds a `dm_dev_ref` for each mode the device was opened with ([dm-table.c:397-411][dmt397]).
+The `mapped_device` holds the table pointer, the disk and the list of bios that arrived during a suspend ([dm-core.h:60][core60], [dm-core.h:78][core78], [dm-core.h:97][core97]). A `dm_table` holds its type, the index, the `highs` and `targets` arrays and the list of devices it uses ([dm-core.h:189-217][core189]). A `dm_target` has its table, its type and a `private` pointer for the target's own state ([device-mapper.h:312-318][dmh312], [device-mapper.h:358][dmh358]); a `dm_dev` is what `dm_get_device()` returns ([device-mapper.h:173-179][dmh173]); the table's list holds one `dm_dev_internal` per device, which has a reference count and a pointer to its `dm_dev` ([dm.h:41-45][mdh41], [dm-table.c:388-395][dmt388]).
 
 The core keeps its own structures private. The header says that targets "must _not_ deference a mapped_device or dm_table to directly access their members" ([dm-core.h:35-39][core35]).
 
@@ -108,9 +108,9 @@ The table also lists commands to remove and rename a device, to read device and 
 
 ## Two tables: load, then swap
 
-A device with no live table fails the bios submitted to it: `dm_submit_bio()` calls `bio_io_error()` ([dm.c:2086-2090][dm2086]).
+A device with no live table fails the bios submitted to it: `dm_submit_bio()` calls `bio_io_error()` ([dm.c:2081-2085][dm2081]).
 
-Loading a table does not change the live one. `table_load()` creates a table, adds every target to it with `populate_table()` ([dm-ioctl.c:1639-1645][ioc1639]), and stores it as the device's new, inactive map ([dm-ioctl.c:1687-1689][ioc1687]). A second load replaces a staged table that was never resumed ([dm-ioctl.c:1702-1705][ioc1702]). Completing a table decides its type, builds the sector index, builds the crypto profile and allocates the memory pools for clones ([`dm_table_complete()`][dmt1521]).
+Loading a table does not change the live one. `table_load()` creates a table, adds every target to it with `populate_table()` ([dm-ioctl.c:1639-1645][ioc1639]), and stores it as the device's new, inactive map ([dm-ioctl.c:1687-1689][ioc1687]). A second load replaces a staged table that was never resumed ([dm-ioctl.c:1702-1705][ioc1702]). Completing a table decides its type, builds the sector index, builds the crypto profile and allocates the memory pools for clones ([`dm_table_complete()`][dmt1505]).
 
 The swap happens on resume. When a table is staged, `do_resume()` suspends the device if it is not already suspended ([dm-ioctl.c:1284-1286][ioc1284]), calls `dm_swap_table()` ([dm-ioctl.c:1311][ioc1311]), and then resumes it ([dm-ioctl.c:1331-1333][ioc1331]). With no staged table it only resumes ([dm-ioctl.c:1274][ioc1274]).
 
@@ -123,20 +123,20 @@ flowchart LR
     L --> S --> W --> R
 ```
 
-**Suspend.** `__dm_suspend()` calls the targets' `presuspend`. If the caller asked for a filesystem freeze and did not ask for no-flush, it then calls `lock_fs()`, which freezes the filesystem on the device ([dm.c:2951][dm2951]) and, per its comment, "flushes I/Os and waits for them to complete" ([dm.c:2996-3010][dm2996], condition at [dm.c:3004][dm3004]; the freeze is skipped when userspace passes `DM_SKIP_LOCKFS_FLAG`, [dm-ioctl.c:1280-1281][ioc1280]). It then sets `DMF_BLOCK_IO_FOR_SUSPEND`, waits with `synchronize_srcu()` for any thread still inside the map path, flushes the device's workqueue, and waits for in-flight I/O to finish ([dm.c:3023-3044][dm3023]).
+**Suspend.** `__dm_suspend()` calls the targets' `presuspend`. If the caller asked for a filesystem freeze and did not ask for no-flush, it then calls `lock_fs()`, which freezes the filesystem on the device ([dm.c:2942][dm2942]) and, per its comment, "flushes I/Os and waits for them to complete" ([dm.c:2987-3001][dm2987], condition at [dm.c:2995][dm2995]; the freeze is skipped when userspace passes `DM_SKIP_LOCKFS_FLAG`, [dm-ioctl.c:1280-1281][ioc1280]). It then sets `DMF_BLOCK_IO_FOR_SUSPEND`, waits with `synchronize_srcu()` for any thread still inside the map path, flushes the device's workqueue, and waits for in-flight I/O to finish ([dm.c:3014-3035][dm3014]).
 
 !!! note "What happens to bios during a suspend (bio-based)"
-    While `DMF_BLOCK_IO_FOR_SUSPEND` is set, `dm_submit_bio()` queues ordinary bios on a list. A `REQ_NOWAIT` bio fails with `bio_wouldblock_error()` and a read-ahead bio fails with `bio_io_error()` ([dm.c:2094-2102][dm2094]). A request-based device stops its request queue instead ([dm.c:3031-3034][dm3031]), and the deferred requests wait in that queue ([dm.c:3137][dm3137]).
+    While `DMF_BLOCK_IO_FOR_SUSPEND` is set, `dm_submit_bio()` queues ordinary bios on a list. A `REQ_NOWAIT` bio fails with `bio_wouldblock_error()` and a read-ahead bio fails with `bio_io_error()` ([dm.c:2089-2097][dm2089]). A request-based device stops its request queue instead ([dm.c:3022-3025][dm3022]), and the deferred requests wait in that queue ([dm.c:3128][dm3128]).
 
-**Swap.** `dm_swap_table()` refuses to run unless the device is suspended ([dm.c:2898][dm2898]). Unless it keeps the existing limits (a table with no data devices, or a noflush suspend of an immutable request-based device), it computes the queue limits for the new table ([dm.c:2909-2927][dm2909]); `__bind()` then publishes the table with `rcu_assign_pointer()` and waits for readers of the old one ([dm.c:2534-2539][dm2534]).
+**Swap.** `dm_swap_table()` refuses to run unless the device is suspended ([dm.c:2889][dm2889]). Unless it keeps the existing limits (a table with no data devices, or a noflush suspend of an immutable request-based device), it computes the queue limits for the new table ([dm.c:2900-2918][dm2900]); `__bind()` then publishes the table with `rcu_assign_pointer()` and waits for readers of the old one ([dm.c:2529-2534][dm2529]).
 
-**Resume.** `__dm_resume()` resumes the targets ([dm.c:3125-3130][dm3125]), restarts the queued bios, and unlocks the filesystem ([dm.c:3132-3142][dm3132]). The comment gives the order's reason: "Flushing deferred I/Os must be done after targets are resumed so that mapping of targets can work correctly" ([dm.c:3134-3137][dm3134]). `dm_wq_work()` replays the queue with `submit_bio_noacct()` ([dm.c:2864-2874][dm2864]).
+**Resume.** `__dm_resume()` resumes the targets ([dm.c:3116-3121][dm3116]), restarts the queued bios, and unlocks the filesystem ([dm.c:3123-3133][dm3123]). The comment gives the order's reason: "Flushing deferred I/Os must be done after targets are resumed so that mapping of targets can work correctly" ([dm.c:3125-3128][dm3125]). `dm_wq_work()` replays the queue with `submit_bio_noacct()` ([dm.c:2855-2865][dm2855]).
 
 ## The sector index
 
-A table maps a sector to a target. `dm_table_find_target()` walks an index whose nodes are one cache line wide and hold sector keys ([dm-table.c:30-32][dmt30], [dm-table.c:1581-1599][dmt1581]). A sector past the end of the table returns no target ([dm-table.c:1586-1587][dmt1586]), and the I/O path fails the bio with `BLK_STS_IOERR` ([dm.c:1736-1738][dm1736]).
+A table maps a sector to a target. `dm_table_find_target()` walks an index whose nodes are one cache line wide and hold sector keys ([dm-table.c:30-32][dmt30], [dm-table.c:1565-1583][dmt1565]). A sector past the end of the table returns no target ([dm-table.c:1570-1571][dmt1570]), and the I/O path fails the bio with `BLK_STS_IOERR` ([dm.c:1736-1738][dm1736]).
 
-The index keys are the last sector of each range. `dm_table_add_target()` stores `begin + len - 1` in `highs` ([dm-table.c:770][dmt770]), the leaf level of the index is that array ([dm-table.c:1145][dmt1145]), and the lookup takes the first key that is not smaller than the sector ([dm-table.c:1593-1596][dmt1593]). For the table in the first diagram:
+The index keys are the last sector of each range. `dm_table_add_target()` stores `begin + len - 1` in `highs` ([dm-table.c:754][dmt754]), the leaf level of the index is that array ([dm-table.c:1129][dmt1129]), and the lookup takes the first key that is not smaller than the sector ([dm-table.c:1577-1580][dmt1577]). For the table in the first diagram:
 
 ```
    ranges of the table                  leaf of the index (highs)
@@ -146,21 +146,21 @@ The index keys are the last sector of each range. `dm_table_add_target()` stores
    lookup of sector 1500: the first key >= 1500 is highs[1], so the target is targets[1]
 ```
 
-A larger table adds levels above the leaf; `dm_table_find_target()` walks all `t->depth` levels, the leaf included ([dm-table.c:1589][dmt1589]).
+A larger table adds levels above the leaf; `dm_table_find_target()` walks all `t->depth` levels, the leaf included ([dm-table.c:1573][dmt1573]).
 
-`dm_table_add_target()` rejects a range that has zero length ([dm-table.c:704-707][dmt704]) and a range that does not start where the previous one ended ([dm-table.c:754-757][dmt754]). A target type's feature flags add further rules:
+`dm_table_add_target()` rejects a range that has zero length ([dm-table.c:688-691][dmt688]) and a range that does not start where the previous one ended ([dm-table.c:738-741][dmt738]). A target type's feature flags add further rules:
 
 | Feature | Meaning | Where enforced |
 |---|---|---|
-| `DM_TARGET_SINGLETON` | Must be the only target in a table | [dm-table.c:719-725][dmt719] |
-| `DM_TARGET_ALWAYS_WRITEABLE` | Not allowed in a read-only table | [dm-table.c:727-731][dmt727] |
-| `DM_TARGET_IMMUTABLE` | Cannot be mixed with other target types in one table | [dm-table.c:733-744][dmt733] |
+| `DM_TARGET_SINGLETON` | Must be the only target in a table | [dm-table.c:703-709][dmt703] |
+| `DM_TARGET_ALWAYS_WRITEABLE` | Not allowed in a read-only table | [dm-table.c:711-715][dmt711] |
+| `DM_TARGET_IMMUTABLE` | Cannot be mixed with other target types in one table | [dm-table.c:717-728][dmt717] |
 | `DM_TARGET_IMMUTABLE` | Once a device has it, a later table must use the same type, unless it contains a wildcard target | [dm-ioctl.c:1649-1657][ioc1649] |
 | `DM_TARGET_WILDCARD` | May replace any target, even an immutable one | [device-mapper.h:254-258][dmh254] |
 
 ## The I/O path for bio-based devices
 
-A bio reaches the device through `dm_submit_bio()`, which takes the live table under SRCU ([dm.c:2085][dm2085]) and calls `dm_split_and_process_bio()` ([dm.c:2104][dm2104]).
+A bio reaches the device through `dm_submit_bio()`, which takes the live table under SRCU ([dm.c:2080][dm2080]) and calls `dm_split_and_process_bio()` ([dm.c:2099][dm2099]).
 
 ```
    bio for the mapped device
@@ -190,11 +190,11 @@ A bio reaches the device through `dm_submit_bio()`, which takes the live table u
 ```
 
 1. **Clone.** `__split_and_process_bio()` finds the target for the current sector ([dm.c:1736][dm1736]) and limits the length to the target's maximum I/O length and the sectors left ([dm.c:1749][dm1749]). `alloc_tio()` supplies the clone: the first one is embedded in the per-I/O structure `dm_io`, later ones come from `bio_alloc_clone()` ([dm.c:620-626][dm620]). The clone's default device is the mapped device itself, so the target must change it before the bio is issued ([dm.c:645-646][dm645]).
-2. **Split.** A bio that crosses a target boundary is handled in pieces. The part that was not mapped is trimmed and resubmitted with `submit_bio_noacct()`, so that it runs "*after* bios already submitted have been completely processed" ([dm.c:2051-2058][dm2051]).
+2. **Split.** A bio that crosses a target boundary is handled in pieces. The part that was not mapped is trimmed and resubmitted with `submit_bio_noacct()`, so that it runs "*after* bios already submitted have been completely processed" ([dm.c:2046-2053][dm2046]).
 3. **Map.** `__map_bio()` sets `clone_endio()` as the completion function ([dm.c:1414][dm1414]) and calls the target's `map`; the `linear` and `stripe` targets are called directly, without the function pointer ([dm.c:1430-1435][dm1430]).
 4. **Complete.** `clone_endio()` calls the target's optional `end_io` ([dm.c:1114-1115][dm1114]); if that returns `DM_ENDIO_INCOMPLETE` the target keeps the clone ([dm.c:1134-1136][dm1134]), otherwise the core drops a reference on the `dm_io` ([dm.c:1147-1148][dm1147]). The original bio completes when the count of outstanding clones reaches zero ([dm.c:1047-1055][dm1047]).
 
-**A bio that crosses a target boundary** is mapped in passes. The length of each clone is limited to the end of its target ([dm.c:1161-1166][dm1161]); the rest of the bio is trimmed and submitted again ([dm.c:2051-2058][dm2051]):
+**A bio that crosses a target boundary** is mapped in passes. The length of each clone is limited to the end of its target ([dm.c:1161-1166][dm1161]); the rest of the bio is trimmed and submitted again ([dm.c:2046-2053][dm2046]):
 
 ```
    table:   target A  sectors 0 - 999   │   target B  sectors 1000 - 4999
@@ -206,7 +206,7 @@ A bio reaches the device through `dm_submit_bio()`, which takes the live table u
    done          the original bio completes when both clones have completed
 ```
 
-The original bio waits for the second pass because the first pass takes an extra reference on it with `bio_inc_remaining()` ([dm.c:2057][dm2057]); each pass ends the bio with `bio_endio()` ([dm.c:997][dm997]).
+The original bio waits for the second pass because the first pass takes an extra reference on it with `bio_inc_remaining()` ([dm.c:2052][dm2052]); each pass ends the bio with `bio_endio()` ([dm.c:997][dm997]).
 
 What `map` returns decides what the core does next ([dm.c:1437-1460][dm1437], values at [device-mapper.h:710-714][dmh710]):
 
@@ -220,13 +220,13 @@ What `map` returns decides what the core does next ([dm.c:1437-1460][dm1437], va
 !!! warning "`DM_MAPIO_DELAY_REQUEUE` is not a bio-based return value"
     The value is defined next to the others, but the switch in `__map_bio()` has no case for it and ends in `BUG()` ([dm.c:1457-1459][dm1457]). The request-based path handles it ([dm-rq.c:412][rq412]).
 
-**Flushes and discards.** A target asks for the number of copies of a flush, discard or secure-erase bio it wants, using `num_flush_bios`, `num_discard_bios` and `num_secure_erase_bios` ([device-mapper.h:331-343][dmh331]). A flush with data is split into an empty flush followed by the data, except when the table has one underlying device and its targets set `flush_bypasses_map`: then the flush with data goes straight to that device ([dm.c:2018-2039][dm2018]).
+**Flushes and discards.** A target asks for the number of copies of a flush, discard or secure-erase bio it wants, using `num_flush_bios`, `num_discard_bios` and `num_secure_erase_bios` ([device-mapper.h:331-343][dmh331]). A flush with data is split into an empty flush followed by the data, except when the table has one underlying device and its targets set `flush_bypasses_map`: then the flush with data goes straight to that device ([dm.c:2013-2034][dm2013]).
 
 ## Bio-based and request-based devices
 
-A table is bio-based, request-based or DAX bio-based ([device-mapper.h:29-34][dmh29]); DAX is the direct-access variant of bio-based. The type comes from the targets: a table that mixes bio-based and request-based targets is rejected ([dm-table.c:941-944][dmt941]). A request-based table must have a single target ([dm-table.c:981-984][dmt981]). Unless the table has no devices, that target must be immutable ([dm-table.c:986-1000][dmt986]). A device keeps the type of its first table; a later table of a different type is refused, except that a bio-based device may become DAX bio-based ([dm-ioctl.c:1617-1624][ioc1617], [dm-ioctl.c:1666-1671][ioc1666]).
+A table is bio-based, request-based or DAX bio-based ([device-mapper.h:29-34][dmh29]); DAX is the direct-access variant of bio-based. The type comes from the targets: a table that mixes bio-based and request-based targets is rejected ([dm-table.c:925-928][dmt925]). A request-based table must have a single target ([dm-table.c:965-968][dmt965]). Unless the table has no devices, that target must be immutable ([dm-table.c:970-984][dmt970]). A device keeps the type of its first table; a later table of a different type is refused, except that a bio-based device may become DAX bio-based ([dm-ioctl.c:1617-1624][ioc1617], [dm-ioctl.c:1666-1671][ioc1666]).
 
-A request-based target works on `struct request`, through a `clone_and_map_rq` callback ([device-mapper.h:63][dmh63]). The multipath target is the example in the tree. It is a singleton and immutable, implements `clone_and_map_rq` ([dm-mpath.c:2299-2306][mpath2299]) and defaults to request-based; the `queue_mode bio` option makes it bio-based ([dm-mpath.c:240-245][mpath240], [dm-mpath.c:1161-1169][mpath1161]).
+A request-based target works on `struct request`, through a `clone_and_map_rq` callback ([device-mapper.h:63][dmh63]). The multipath target is the example in the tree. It is a singleton and immutable, implements `clone_and_map_rq` ([dm-mpath.c:2300-2307][mpath2300]) and defaults to request-based; the `queue_mode bio` option makes it bio-based ([dm-mpath.c:240-245][mpath240], [dm-mpath.c:1159-1167][mpath1159]).
 
 The 2008 posting of the request-based series explains the difference: "Mapping is done in a unit of struct request, instead of struct bio" ([LWN, 2008-09-12][lwn298882]). The commit that enabled request-based DM, [`e6ee8c0b7675`][ce6ee8c0b7675] ("dm: enable request based option", Linux 2.6.31, 2009-06-22), gives the reason for keeping both: "there are some target drivers which are more fitting to bio-based dm". It also states the limit that is still in the code: request-based DM supports only tables with a single target.
 
@@ -236,12 +236,12 @@ A target type is a `struct target_type`: a name, a version, feature flags and a 
 
 | Callback | Called by the core |
 |---|---|
-| `ctr` | When the range is added to a table ([dm-table.c:765][dmt765]) |
-| `dtr` | When the table is destroyed ([dm-table.c:197-198][dmt197]) |
+| `ctr` | When the range is added to a table ([dm-table.c:749][dmt749]) |
+| `dtr` | When the table is destroyed ([dm-table.c:195-196][dmt195]) |
 | `map` | For each clone of a bio-based I/O; `linear` and `stripe` are called directly ([dm.c:1430-1435][dm1430]) |
 | `end_io` | When the clone completes ([dm.c:1114-1115][dm1114]) |
-| `presuspend`, `postsuspend` | Around a suspend ([dm-table.c:2171-2194][dmt2171]) |
-| `preresume`, `resume` | While resuming ([dm-table.c:2195-2221][dmt2195]) |
+| `presuspend`, `postsuspend` | Around a suspend ([dm-table.c:2155-2178][dmt2155]) |
+| `preresume`, `resume` | While resuming ([dm-table.c:2179-2205][dmt2179]) |
 
 `status`, `message`, `iterate_devices` and `io_hints` are also members of the struct ([device-mapper.h:215-221][dmh215]). A target's constructor opens the underlying devices with `dm_get_device()` ([device-mapper.h:185-186][dmh185]). Each range has a `struct dm_target` with its `begin`, `len` and optional `max_io_len` ([device-mapper.h:312-321][dmh312]).
 
@@ -254,8 +254,8 @@ The feature flags that these targets set, from their `target_type` definitions (
 | `linear` | ✗ | ✗ | ✗ | [dm-linear.c:202-207][lin202] |
 | `thin-pool` | ✓ | ✓ | ✓ | [dm-thin.c:4109-4112][thin4109] |
 | `thin` | ✗ | ✗ | ✗ | [dm-thin.c:4493-4495][thin4493] |
-| `cache` | ✗ | ✗ | ✗ | [dm-cache-target.c:3563-3578][cache3563] (no `.features`) |
-| `multipath` | ✓ | ✓ | ✗ | [dm-mpath.c:2299-2302][mpath2299] |
+| `cache` | ✗ | ✗ | ✗ | [dm-cache-target.c:3556-3571][cache3556] (no `.features`) |
+| `multipath` | ✓ | ✓ | ✗ | [dm-mpath.c:2300-2303][mpath2300] |
 
 The other flags, for example `DM_TARGET_PASSES_CRYPTO` and `DM_TARGET_NOWAIT`, are listed in [device-mapper.h:234-310][dmh234].
 
@@ -263,9 +263,9 @@ The other flags, for example `DM_TARGET_PASSES_CRYPTO` and `DM_TARGET_NOWAIT`, a
 
 | | `linear` | `thin-pool` and `thin` | `cache` |
 |---|---|---|---|
-| Table line | `<dev_path> <offset>` ([dm-linear.c:28][lin28]) | pool: `<metadata dev> <data dev> <data block size> <low water mark>` ([dm-thin.c:3274-3277][thin3274]); thin: `<pool_dev> <dev_id> [origin_dev]` ([dm-thin.c:4172][thin4172]) | `<metadata dev> <cache dev> <origin dev> <block size> <#feature args> [<feature arg>]* <policy> <#policy args> [<policy arg>]*` ([dm-cache-target.c:2026-2028][cache2026]) |
+| Table line | `<dev_path> <offset>` ([dm-linear.c:28][lin28]) | pool: `<metadata dev> <data dev> <data block size> <low water mark>` ([dm-thin.c:3271-3274][thin3271]); thin: `<pool_dev> <dev_id> [origin_dev]` ([dm-thin.c:4172][thin4172]) | `<metadata dev> <cache dev> <origin dev> <block size> <#feature args> [<feature arg>]* <policy> <#policy args> [<policy arg>]*` ([dm-cache-target.c:2025-2027][cache2025]) |
 | Has a metadata device | ✗ | ✓ | ✓ |
-| `map` returns | always `DM_MAPIO_REMAPPED` ([dm-linear.c:96][lin96]) | thin: `REMAPPED` only for a mapped, unshared block that is not held in a cell, `SUBMITTED` otherwise ([dm-thin.c:2734-2811][thin2734]); thin-pool: always `REMAPPED` ([dm-thin.c:3450][thin3450]) | `REMAPPED`, or `SUBMITTED` when the target takes the bio over ([dm-cache-target.c:1675][cache1675], [dm-cache-target.c:1769][cache1769]) |
+| `map` returns | always `DM_MAPIO_REMAPPED` ([dm-linear.c:96][lin96]) | thin: `REMAPPED` only for a mapped, unshared block that is not held in a cell, `SUBMITTED` otherwise ([dm-thin.c:2731-2808][thin2731]); thin-pool: always `REMAPPED` ([dm-thin.c:3450][thin3450]) | `REMAPPED`, or `SUBMITTED` when the target takes the bio over ([dm-cache-target.c:1674][cache1674], [dm-cache-target.c:1768][cache1768]) |
 | Modes | none | pool modes ([below](#running-out-of-space)) | writeback, writethrough, passthrough ([below](#three-io-modes)) |
 
 ## linear: the smallest target
@@ -300,7 +300,7 @@ Thin provisioning uses two target types ([dm-thin.c:4109-4110][thin4109], [dm-th
 | | `thin-pool` | `thin` |
 |---|---|---|
 | Role | Owns the storage: a metadata device and a data device split into blocks | One virtual device carved out of a pool |
-| Table line | `<metadata dev> <data dev> <data block size (sectors)> <low water mark (blocks)>` and optional features ([dm-thin.c:3274-3284][thin3274]) | `<pool_dev> <dev_id> [origin_dev]` ([dm-thin.c:4170-4172][thin4172]) |
+| Table line | `<metadata dev> <data dev> <data block size (sectors)> <low water mark (blocks)>` and optional features ([dm-thin.c:3271-3281][thin3271]) | `<pool_dev> <dev_id> [origin_dev]` ([dm-thin.c:4170-4172][thin4172]) |
 | Features | Singleton, always writeable, immutable, passes crypto ([dm-thin.c:4111-4112][thin4111]) | Passes crypto ([dm-thin.c:4495][thin4495]) |
 
 !!! example "Creating a pool, a thin device and a snapshot, from the kernel documentation"
@@ -317,7 +317,7 @@ Thin provisioning uses two target types ([dm-thin.c:4109-4110][thin4109], [dm-th
 
     Sources: pool ([thin-provisioning.rst:104-106][thinrst104]), thin device ([thin-provisioning.rst:165-175][thinrst165]), snapshot ([thin-provisioning.rst:192-194][thinrst192]).
 
-The data block size must be at least 64 KB, at most 1 GB, and a multiple of 64 KB ([dm-thin.c:41-46][thin41], [dm-thin.c:3345-3348][thin3345]). According to the commit that added the target, many virtual devices are stored on the same data volume, and snapshots can be taken of snapshots (see [Snapshots](#snapshots)). A pool is managed with messages: `create_thin`, `create_snap`, `delete`, `set_transaction_id`, `reserve_metadata_snap` and `release_metadata_snap` ([dm-thin.c:3855-3871][thin3855]).
+The data block size must be at least 64 KB, at most 1 GB, and a multiple of 64 KB ([dm-thin.c:41-46][thin41], [dm-thin.c:3342-3345][thin3342]). According to the commit that added the target, many virtual devices are stored on the same data volume, and snapshots can be taken of snapshots (see [Snapshots](#snapshots)). A pool is managed with messages: `create_thin`, `create_snap`, `delete`, `set_transaction_id`, `reserve_metadata_snap` and `release_metadata_snap` ([dm-thin.c:3855-3871][thin3855]).
 
 ### Metadata
 
@@ -337,7 +337,7 @@ Only the superblock has a fixed place, block zero; the other structures are allo
 
 ### The path of a bio
 
-`thin_map()` rebases the sector and calls `thin_bio_map()` ([dm-thin.c:4326-4331][thin4326]), which handles the bio when it can and otherwise hands it to the pool's worker thread ([dm-thin.c:2722][thin2722]). To decide, it takes a *cell* on the virtual block (a lock on that block, held by the first bio that reaches it) and looks the block up without issuing metadata I/O ([dm-thin.c:2754-2758][thin2754]).
+`thin_map()` rebases the sector and calls `thin_bio_map()` ([dm-thin.c:4326-4331][thin4326]), which handles the bio when it can and otherwise hands it to the pool's worker thread ([dm-thin.c:2719][thin2719]). To decide, it takes a *cell* on the virtual block (a lock on that block, held by the first bio that reaches it) and looks the block up without issuing metadata I/O ([dm-thin.c:2751-2755][thin2751]).
 
 ```mermaid
 flowchart TD
@@ -361,13 +361,13 @@ flowchart TD
     F --> M
 ```
 
-A bio can also be held in the cell because another bio already holds it ([dm-thin.c:2755-2756][thin2755]); the diagram leaves that case out.
+A bio can also be held in the cell because another bio already holds it ([dm-thin.c:2752-2753][thin2752]); the diagram leaves that case out.
 
 The anchors for the diagram:
 
-- Flushes and discards go to the worker ([dm-thin.c:2745-2748][thin2745]). A hit on a mapped, unshared block is remapped ([dm-thin.c:2784-2795][thin2784]). A shared block, or a lookup result of `-ENODATA` or `-EWOULDBLOCK` (the lookup would need metadata I/O), goes to the worker ([dm-thin.c:2765-2782][thin2765], [dm-thin.c:2797-2800][thin2797]).
-- A write to a shared block breaks the sharing; a read of one is remapped to the shared block ([dm-thin.c:1888-1900][thin1888]). `break_sharing()` allocates a new block and copies the old data into it ([dm-thin.c:1800-1813][thin1800]), and the copy is skipped when the write covers the whole block ([dm-thin.c:1335-1339][thin1335]).
-- A read of an unmapped block is filled with zeroes and completed without touching the data device, or, for a thin device with an external origin, read from the origin ([dm-thin.c:1978-1993][thin1978]). A write allocates a data block ([dm-thin.c:1931][thin1931]), then copies from the origin if there is one ([dm-thin.c:1934-1935][thin1934]), except that a block past the end of the origin is zeroed instead ([dm-thin.c:1415-1426][thin1415]) and the copy is skipped for a whole-block write ([dm-thin.c:1335-1339][thin1335]); without an origin it zeroes the block unless the write covers all of it or zeroing is turned off ([dm-thin.c:1396-1404][thin1396]).
+- Flushes and discards go to the worker ([dm-thin.c:2742-2745][thin2742]). A hit on a mapped, unshared block is remapped ([dm-thin.c:2781-2792][thin2781]). A shared block, or a lookup result of `-ENODATA` or `-EWOULDBLOCK` (the lookup would need metadata I/O), goes to the worker ([dm-thin.c:2762-2779][thin2762], [dm-thin.c:2794-2797][thin2794]).
+- A write to a shared block breaks the sharing; a read of one is remapped to the shared block ([dm-thin.c:1887-1899][thin1887]). `break_sharing()` allocates a new block and copies the old data into it ([dm-thin.c:1799-1812][thin1799]), and the copy is skipped when the write covers the whole block ([dm-thin.c:1335-1339][thin1335]).
+- A read of an unmapped block is filled with zeroes and completed without touching the data device, or, for a thin device with an external origin, read from the origin ([dm-thin.c:1977-1992][thin1977]). A write allocates a data block ([dm-thin.c:1930][thin1930]), then copies from the origin if there is one ([dm-thin.c:1933-1934][thin1933]), except that a block past the end of the origin is zeroed instead ([dm-thin.c:1415-1426][thin1415]) and the copy is skipped for a whole-block write ([dm-thin.c:1335-1339][thin1335]); without an origin it zeroes the block unless the write covers all of it or zeroing is turned off ([dm-thin.c:1396-1404][thin1396]).
 - `process_prepared_mapping()` inserts the mapping and releases the held bios ([dm-thin.c:1004-1029][thin1004]).
 
 ### When metadata reaches disk
@@ -390,13 +390,13 @@ sequenceDiagram
     W->>D: other bios are submitted
 ```
 
-The pool worker also commits when the transaction has changed and more than `COMMIT_PERIOD` (one second) has passed since the last commit ([dm-thin.c:2387-2388][thin2387], [dm-thin.c:33][thin33], [dm-thin.c:2110-2114][thin2110]). After a commit, a waiting bio that is a `REQ_PREFLUSH` is completed without being sent down, because "The data device was flushed as part of metadata commit"; the others are submitted ([dm-thin.c:2403-2411][thin2403]).
+The pool worker also commits when the transaction has changed and more than `COMMIT_PERIOD` (one second) has passed since the last commit ([dm-thin.c:2386-2387][thin2386], [dm-thin.c:33][thin33], [dm-thin.c:2109-2113][thin2109]). After a commit, a waiting bio that is a `REQ_PREFLUSH` is completed without being sent down, because "The data device was flushed as part of metadata commit"; the others are submitted ([dm-thin.c:2402-2410][thin2402]).
 
 ### Snapshots
 
 `create_snap` makes the snapshot's mapping tree by taking another reference to the origin's tree root: "clone the origin, an inc will do" ([dm-thin-metadata.c:1205-1206][tm1205]). It then bumps the pool's time counter and records it as the *snapshotted time* of both devices ([dm-thin-metadata.c:1218-1224][tm1218], [dm-thin-metadata.c:1174-1178][tm1174]).
 
-A block counts as shared when the time stored with it is older than the device's last snapshot ([dm-thin-metadata.c:1500-1509][tm1500], [dm-thin-metadata.c:1521][tm1521]). A new mapping is stored with the pool's current time ([dm-thin-metadata.c:1651][tm1651]).
+A block counts as shared when the time stored with it is older than the device's last snapshot ([dm-thin-metadata.c:1497-1506][tm1497], [dm-thin-metadata.c:1518][tm1518]). A new mapping is stored with the pool's current time ([dm-thin-metadata.c:1648][tm1648]).
 
 ```
    create_snap 1 0                         pool time goes from 0 to 1
@@ -412,10 +412,10 @@ A block counts as shared when the time stored with it is older than the device's
      result          device 0: vblock 7 → 40          device 1: vblock 7 → 41
 ```
 
-The numbers are illustrative; the steps are `__create_snap()` ([dm-thin-metadata.c:1205-1224][tm1205]), `break_sharing()` ([dm-thin.c:1800-1813][thin1800], copy skipped for a whole-block write at [dm-thin.c:1338-1339][thin1338]) and the insert in `process_prepared_mapping()` ([dm-thin.c:1009][thin1009]).
+The numbers are illustrative; the steps are `__create_snap()` ([dm-thin-metadata.c:1205-1224][tm1205]), `break_sharing()` ([dm-thin.c:1799-1812][thin1799], copy skipped for a whole-block write at [dm-thin.c:1338-1339][thin1338]) and the insert in `process_prepared_mapping()` ([dm-thin.c:1009][thin1009]).
 
 !!! warning "Quiesce the origin before taking a snapshot"
-    `thin_bio_map()` has a window between its lookup and snapshot creation. The comment gives the rule that avoids it: "always quiesce the origin before taking the snap" ([dm-thin.c:2767-2776][thin2767]). The kernel documentation says the same: "you must suspend it before creating the snapshot to avoid corruption. This is NOT enforced at the moment" ([thin-provisioning.rst:186-188][thinrst186]).
+    `thin_bio_map()` has a window between its lookup and snapshot creation. The comment gives the rule that avoids it: "always quiesce the origin before taking the snap" ([dm-thin.c:2764-2773][thin2764]). The kernel documentation says the same: "you must suspend it before creating the snapshot to avoid corruption. This is NOT enforced at the moment" ([thin-provisioning.rst:186-188][thinrst186]).
 
 The commit that added thin provisioning ([`991d9fa02da0`][c991d9fa02da0], Linux 3.2, 2011-10-31) says how it differs from the earlier snapshot implementation: "The previous implementation of snapshots did this by chaining together lookup tables, and so performance was O(depth). This new implementation uses a single data structure so we don't get this degradation with depth."
 
@@ -442,50 +442,50 @@ stateDiagram-v2
 | `PM_WRITE` → `PM_OUT_OF_DATA_SPACE` | `alloc_data_block()` finds no free block after a commit, or the allocation returns `-ENOSPC` ([dm-thin.c:1545-1547][thin1545], [dm-thin.c:1553-1554][thin1553]) |
 | `PM_OUT_OF_DATA_SPACE` → `PM_WRITE` | After a commit, `check_for_data_space()` finds free blocks ([dm-thin.c:1473-1475][thin1473], called from [dm-thin.c:1494-1495][thin1494]) |
 | → `PM_OUT_OF_METADATA_SPACE` | `check_for_metadata_space()` finds no free metadata block, or cannot read the count, and the pool is not already read-only ([dm-thin.c:1449-1458][thin1449]) |
-| → `PM_READ_ONLY` | A metadata operation failed: the transaction is aborted and the mode set ([dm-thin.c:2657-2663][thin2657]) |
-| → `PM_FAIL` | Aborting the transaction, or setting the `needs_check` flag, failed ([dm-thin.c:2646-2654][thin2646]) |
-| out of `PM_FAIL` | Never: "we never let the pool move out of the old mode" ([dm-thin.c:2563-2568][thin2563]) |
-| to `PM_WRITE` when `needs_check` is set | Refused ([dm-thin.c:2551-2561][thin2551]) |
+| → `PM_READ_ONLY` | A metadata operation failed: the transaction is aborted and the mode set ([dm-thin.c:2654-2660][thin2654]) |
+| → `PM_FAIL` | Aborting the transaction, or setting the `needs_check` flag, failed ([dm-thin.c:2643-2651][thin2643]) |
+| out of `PM_FAIL` | Never: "we never let the pool move out of the old mode" ([dm-thin.c:2560-2565][thin2560]) |
+| to `PM_WRITE` when `needs_check` is set | Refused ([dm-thin.c:2548-2558][thin2548]) |
 | `PM_OUT_OF_METADATA_SPACE` → `PM_WRITE` | The pool sets `PM_WRITE` when the metadata device is grown ([dm-thin.c:3537-3538][thin3537]); the source comment says the mode "may switch back to WRITE on metadata resize" ([dm-thin.c:207-209][thin207]) |
-| Table reload | `bind_control_target()` sets the mode from the new table's features: `PM_WRITE` by default and `PM_READ_ONLY` with the `read_only` argument ([dm-thin.c:2864-2885][thin2864], [dm-thin.c:2904][thin2904], [dm-thin.c:3178-3179][thin3178]) |
+| Table reload | `bind_control_target()` sets the mode from the new table's features: `PM_WRITE` by default and `PM_READ_ONLY` with the `read_only` argument ([dm-thin.c:2861-2882][thin2861], [dm-thin.c:2901][thin2901], [dm-thin.c:3175-3176][thin3175]) |
 
-The diagram shows representative edges. `metadata_operation_failed()` sets `PM_READ_ONLY` whatever the current mode, except that `PM_FAIL` is never left ([dm-thin.c:2657-2663][thin2657], [dm-thin.c:2563-2568][thin2563]), and `commit()` refuses to run only from `PM_OUT_OF_METADATA_SPACE` upward ([dm-thin.c:1487-1488][thin1487]), so a commit can also degrade the pool from `PM_OUT_OF_DATA_SPACE`.
+The diagram shows representative edges. `metadata_operation_failed()` sets `PM_READ_ONLY` whatever the current mode, except that `PM_FAIL` is never left ([dm-thin.c:2654-2660][thin2654], [dm-thin.c:2560-2565][thin2560]), and `commit()` refuses to run only from `PM_OUT_OF_METADATA_SPACE` upward ([dm-thin.c:1487-1488][thin1487]), so a commit can also degrade the pool from `PM_OUT_OF_DATA_SPACE`.
 
 What each mode does with a bio:
 
 | Mode | Source comment | Behaviour |
 |---|---|---|
 | `PM_WRITE` | metadata may be changed | Served normally |
-| `PM_OUT_OF_DATA_SPACE` | metadata may be changed, though data may not be allocated | Uses the read-only bio path ([dm-thin.c:2605-2608][thin2605]); a bio that is unserviceable is held on a retry list unless `error_if_no_space` is set ([dm-thin.c:1600-1601][thin1600], [dm-thin.c:1614-1623][thin1614]) |
-| `PM_OUT_OF_METADATA_SPACE` | like read-only, but may switch back to write on a metadata resize; reported as read-only | Same bio path as `PM_READ_ONLY` ([dm-thin.c:2583-2590][thin2583]); an unserviceable bio fails with an I/O error ([dm-thin.c:1603-1606][thin1603]) |
-| `PM_READ_ONLY` | metadata may not be changed | A bio to a mapped block is remapped, except a write to a shared block; a read of an unmapped block is zero-filled (or read from the external origin); a write to a shared or unmapped block is unserviceable and fails ([dm-thin.c:2033-2064][thin2033]) |
-| `PM_FAIL` | all I/O fails | Every bio fails ([dm-thin.c:2740-2743][thin2740]) |
+| `PM_OUT_OF_DATA_SPACE` | metadata may be changed, though data may not be allocated | Uses the read-only bio path ([dm-thin.c:2602-2605][thin2602]); a bio that is unserviceable is held on a retry list unless `error_if_no_space` is set ([dm-thin.c:1600-1601][thin1600], [dm-thin.c:1614-1623][thin1614]) |
+| `PM_OUT_OF_METADATA_SPACE` | like read-only, but may switch back to write on a metadata resize; reported as read-only | Same bio path as `PM_READ_ONLY` ([dm-thin.c:2580-2587][thin2580]); an unserviceable bio fails with an I/O error ([dm-thin.c:1603-1606][thin1603]) |
+| `PM_READ_ONLY` | metadata may not be changed | A bio to a mapped block is remapped, except a write to a shared block; a read of an unmapped block is zero-filled (or read from the external origin); a write to a shared or unmapped block is unserviceable and fails ([dm-thin.c:2032-2063][thin2032]) |
+| `PM_FAIL` | all I/O fails | Every bio fails ([dm-thin.c:2737-2740][thin2737]) |
 
-When free data blocks drop to the low water mark the pool raises an event on the device once ([dm-thin.c:1501-1510][thin1501]). An event increments the device's event counter and wakes anything waiting on it ([dm.c:2448-2462][dm2448]). `alloc_data_block()` tries a commit before giving up on an empty pool ([dm-thin.c:1530-1548][thin1530]). A code comment says that a frequently seen `PM_OUT_OF_DATA_SPACE` means the low water mark should be adjusted ([dm-thin.c:2597-2603][thin2597]).
+When free data blocks drop to the low water mark the pool raises an event on the device once ([dm-thin.c:1501-1510][thin1501]). An event increments the device's event counter and wakes anything waiting on it ([dm.c:2443-2457][dm2443]). `alloc_data_block()` tries a commit before giving up on an empty pool ([dm-thin.c:1530-1548][thin1530]). A code comment says that a frequently seen `PM_OUT_OF_DATA_SPACE` means the low water mark should be adjusted ([dm-thin.c:2594-2600][thin2594]).
 
 !!! warning "Held bios can fail after a timeout"
-    By default, bios held in `PM_OUT_OF_DATA_SPACE` wait at most 60 seconds: `no_space_timeout` is a module parameter and a value of 0 arms no timer ([dm-thin.c:34][thin34], [dm-thin.c:4553][thin4553], [dm-thin.c:2612-2613][thin2612]). When it expires with the pool still out of data space, the pool sets `error_if_no_space` and fails the queued bios with `BLK_STS_NOSPC` ([dm-thin.c:2449-2458][thin2449]).
+    By default, bios held in `PM_OUT_OF_DATA_SPACE` wait at most 60 seconds: `no_space_timeout` is a module parameter and a value of 0 arms no timer ([dm-thin.c:34][thin34], [dm-thin.c:4553][thin4553], [dm-thin.c:2609-2610][thin2609]). When it expires with the pool still out of data space, the pool sets `error_if_no_space` and fails the queued bios with `BLK_STS_NOSPC` ([dm-thin.c:2448-2457][thin2448]).
 
 ## cache
 
-The `cache` target puts a fast device in front of a slow one. Its table line is `<metadata dev> <cache dev> <origin dev> <block size>`, a feature list and a policy with its arguments ([dm-cache-target.c:2026-2043][cache2026]). The kernel documentation says it "aims to improve performance of a block device (eg, a spindle) by dynamically migrating some of its data to a faster, smaller device (eg, an SSD)" ([cache.rst:11-13][cacherst11]) and that it "reuses the metadata library used in the thin-provisioning library" ([cache.rst:20-21][cacherst20]).
+The `cache` target puts a fast device in front of a slow one. Its table line is `<metadata dev> <cache dev> <origin dev> <block size>`, a feature list and a policy with its arguments ([dm-cache-target.c:2025-2042][cache2025]). The kernel documentation says it "aims to improve performance of a block device (eg, a spindle) by dynamically migrating some of its data to a faster, smaller device (eg, an SSD)" ([cache.rst:11-13][cacherst11]) and that it "reuses the metadata library used in the thin-provisioning library" ([cache.rst:20-21][cacherst20]).
 
 ### Three I/O modes
 
-A block that is already dirty, for example from writeback mode, is still written to the cache only ([dm-cache-target.c:1746-1751][cache1746]); only passthrough requires all blocks to be clean before it can be entered ([dm-cache-target.c:2842-2846][cache2842]). The comments are at [dm-cache-target.c:255-275][cache255]; the arguments that select the mode are parsed at [dm-cache-target.c:2211-2224][cache2211], and writeback is the default ([dm-cache-target.c:2185][cache2185]).
+A block that is already dirty, for example from writeback mode, is still written to the cache only ([dm-cache-target.c:1745-1750][cache1745]); only passthrough requires all blocks to be clean before it can be entered ([dm-cache-target.c:2835-2839][cache2835]). The comments are at [dm-cache-target.c:254-274][cache254]; the arguments that select the mode are parsed at [dm-cache-target.c:2210-2223][cache2210], and writeback is the default ([dm-cache-target.c:2184][cache2184]).
 
 | Mode | Where a hit goes | Can the cache hold data newer than the origin? | What the source comment says |
 |---|---|---|---|
 | writeback | cache | ✓ | "Data is written to cached blocks only. These blocks are marked dirty. If you lose the cache device you will lose data." |
-| writethrough | cache; a write to a clean block goes to both devices ([dm-cache-target.c:1746-1751][cache1746]) | ✗ for data written in this mode | "Data is written to both cache and origin. Blocks are never dirty." |
-| passthrough | origin; a write also invalidates the cache block ([dm-cache-target.c:1738-1744][cache1738]) | ✗ | "Reads and writes always go to the origin. If a write goes to a cached oblock, then the cache block is invalidated." |
+| writethrough | cache; a write to a clean block goes to both devices ([dm-cache-target.c:1745-1750][cache1745]) | ✗ for data written in this mode | "Data is written to both cache and origin. Blocks are never dirty." |
+| passthrough | origin; a write also invalidates the cache block ([dm-cache-target.c:1737-1743][cache1737]) | ✗ | "Reads and writes always go to the origin. If a write goes to a cached oblock, then the cache block is invalidated." |
 
 !!! warning "Writeback loses data with the cache device"
-    In writeback mode the cache can hold the only up-to-date copy of a block. The source comment says so directly: "If you lose the cache device you will lose data" ([dm-cache-target.c:257-260][cache257]).
+    In writeback mode the cache can hold the only up-to-date copy of a block. The source comment says so directly: "If you lose the cache device you will lose data" ([dm-cache-target.c:256-259][cache256]).
 
 ### The map path
 
-`cache_map()` sends bios for the partial block at the end of the origin straight to the origin, because those blocks are not cached ([dm-cache-target.c:2683-2692][cache2683]). It defers discards and flush or FUA bios to a worker ([dm-cache-target.c:2694-2697][cache2694], [dm-cache-target.c:1007-1010][cache1007]). Everything else goes to `map_bio()`, which takes a shared lock on the block and asks the policy about it ([dm-cache-target.c:1666-1698][cache1666]).
+`cache_map()` sends bios for the partial block at the end of the origin straight to the origin, because those blocks are not cached ([dm-cache-target.c:2676-2685][cache2676]). It defers discards and flush or FUA bios to a worker ([dm-cache-target.c:2687-2690][cache2687], [dm-cache-target.c:1006-1009][cache1006]). Everything else goes to `map_bio()`, which takes a shared lock on the block and asks the policy about it ([dm-cache-target.c:1665-1697][cache1665]).
 
 ```mermaid
 flowchart TD
@@ -506,13 +506,13 @@ flowchart TD
     G -- no --> O3["origin"]
 ```
 
-- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1716-1719][cache1716]). In writeback mode, when the policy returns a promotion for the block, a migration is started with the bio instead ([dm-cache-target.c:1691-1696][cache1691]).
-- **Hit:** as in the table above ([dm-cache-target.c:1738-1751][cache1738]).
-- **FUA:** the bio is issued after the metadata commit ([dm-cache-target.c:1758-1766][cache1758]).
+- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1715-1718][cache1715]). In writeback mode, when the policy returns a promotion for the block, a migration is started with the bio instead ([dm-cache-target.c:1690-1695][cache1690]).
+- **Hit:** as in the table above ([dm-cache-target.c:1737-1750][cache1737]).
+- **FUA:** the bio is issued after the metadata commit ([dm-cache-target.c:1757-1765][cache1757]).
 
 ### The policy decides what moves
 
-The core does not decide what to cache. A policy plug-in is asked about each bio, and it can queue *background work* of three kinds: promote, demote and writeback ([dm-cache-policy.h:21-24][pol21]). A worker asks the policy for background work, telling it whether the device is idle, and starts each item as a migration ([dm-cache-target.c:1916-1941][cache1916]).
+The core does not decide what to cache. A policy plug-in is asked about each bio, and it can queue *background work* of three kinds: promote, demote and writeback ([dm-cache-policy.h:21-24][pol21]). A worker asks the policy for background work, telling it whether the device is idle, and starts each item as a migration ([dm-cache-target.c:1915-1940][cache1915]).
 
 ```mermaid
 flowchart TD
@@ -533,15 +533,15 @@ flowchart TD
     E2 --> H
 ```
 
-The anchors: the worker is woken from `map_bio()` when the policy queues work ([dm-cache-target.c:1706-1707][cache1706]), and also by the periodic waker ([dm-cache-target.c:1911][cache1911]); it asks the policy for work in `check_migrations()` ([dm-cache-target.c:1916-1941][cache1916]); `mg_lock_writes()` blocks writes and lets reads continue, and locks reads and writes when the migration carries the bio itself, the bottom branch ([dm-cache-target.c:1410-1418][cache1410], [dm-cache-target.c:1691-1695][cache1691]), which uses `overwrite()` in place of the copy and the lock upgrade ([dm-cache-target.c:1392-1395][cache1392]); `mg_full_copy()` skips the copy in the cases shown ([dm-cache-target.c:1355-1359][cache1355]); `mg_upgrade_lock()` blocks reads and writes ([dm-cache-target.c:1332-1336][cache1332]); `mg_update_metadata()` does the per-operation step, and a demotion commits ([dm-cache-target.c:1252-1303][cache1252], [dm-cache-target.c:1293-1298][cache1293]); `mg_complete()` clears the dirty bit for a promotion without a bio, a demotion and a writeback, sets it for a promotion that carries a bio and ends that bio, tells the policy and replays the bios that waited ([dm-cache-target.c:1187-1235][cache1187], [dm-cache-target.c:1192-1199][cache1192]).
+The anchors: the worker is woken from `map_bio()` when the policy queues work ([dm-cache-target.c:1705-1706][cache1705]), and also by the periodic waker ([dm-cache-target.c:1910][cache1910]); it asks the policy for work in `check_migrations()` ([dm-cache-target.c:1915-1940][cache1915]); `mg_lock_writes()` blocks writes and lets reads continue, and locks reads and writes when the migration carries the bio itself, the bottom branch ([dm-cache-target.c:1409-1417][cache1409], [dm-cache-target.c:1690-1694][cache1690]), which uses `overwrite()` in place of the copy and the lock upgrade ([dm-cache-target.c:1391-1394][cache1391]); `mg_full_copy()` skips the copy in the cases shown ([dm-cache-target.c:1354-1358][cache1354]); `mg_upgrade_lock()` blocks reads and writes ([dm-cache-target.c:1331-1335][cache1331]); `mg_update_metadata()` does the per-operation step, and a demotion commits ([dm-cache-target.c:1251-1302][cache1251], [dm-cache-target.c:1292-1297][cache1292]); `mg_complete()` clears the dirty bit for a promotion without a bio, a demotion and a writeback, sets it for a promotion that carries a bio and ends that bio, tells the policy and replays the bios that waited ([dm-cache-target.c:1186-1234][cache1186], [dm-cache-target.c:1191-1198][cache1191]).
 
 The tree registers four policy names: `smq`, `mq`, `cleaner` and `default` ([dm-cache-policy-smq.c:1885-1939][smq1885]). The first three are created by the same function, `__smq_create()`, with different flag arguments ([dm-cache-policy-smq.c:1858-1880][smq1858]); `default` points at the `smq` type through `.real` ([dm-cache-policy-smq.c:1909-1914][smq1909]).
 
-One shortcut avoids the copy. In writeback mode, a bio to a discarded block or one that writes a whole block is looked up with `policy_lookup_with_work()` ([dm-cache-target.c:1073-1077][cache1073], [dm-cache-target.c:1680-1696][cache1680]). The policy header explains the method: the core "needs the migration immediately though so it knows to do something different with the bio" ([dm-cache-policy.h:60-64][pol60]). The migration then uses `overwrite()` in place of a full copy, falling back to the full copy if the bio is no longer eligible ([dm-cache-target.c:1369-1395][cache1369]).
+One shortcut avoids the copy. In writeback mode, a bio to a discarded block or one that writes a whole block is looked up with `policy_lookup_with_work()` ([dm-cache-target.c:1072-1076][cache1072], [dm-cache-target.c:1679-1695][cache1679]). The policy header explains the method: the core "needs the migration immediately though so it knows to do something different with the bio" ([dm-cache-policy.h:60-64][pol60]). The migration then uses `overwrite()` in place of a full copy, falling back to the full copy if the bio is no longer eligible ([dm-cache-target.c:1368-1394][cache1368]).
 
 The commit that added the target ([`c6b4fcbad044`][cc6b4fcbad044], "dm: add cache target", Linux 3.9, 2013-03-01) states the design choice: "A plug-in architecture was chosen so that the decisions about which data to migrate and when are delegated to interchangeable tunable policy modules."
 
-Cache uses version 2 of the bio prison, the structure behind the cells described above ([dm-cache-target.c:9][cache9], [dm-cache-target.c:1083][cache1083]); thin provisioning uses version 1 ([dm-thin.c:9][thin9]). Version 2 came in Linux 4.12 ([`742c8fdc31e8`][c742c8fdc31e8], "dm bio prison v2: new interface for the bio prison", 2016-10-21).
+Cache uses version 2 of the bio prison, the structure behind the cells described above ([dm-cache-target.c:9][cache9], [dm-cache-target.c:1082][cache1082]); thin provisioning uses version 1 ([dm-thin.c:9][thin9]). Version 2 came in Linux 4.12 ([`742c8fdc31e8`][c742c8fdc31e8], "dm bio prison v2: new interface for the bio prison", 2016-10-21).
 
 ## Where it came from
 
@@ -581,256 +581,257 @@ The original list postings for the thin-provisioning (2011) and cache (2013) com
 - [dm-verity](dm-verity.md) and [dm-crypt](../security/dm-crypt.md): two other targets.
 - Kernel documentation: [thin-provisioning.rst][thinrst], [cache.rst][cacherst] and the rest of [Documentation/admin-guide/device-mapper/][dmdocs].
 
-[blk400]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.4-rc5#n400
-[blk401]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.4-rc5#n401
-[blk402]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.4-rc5#n402
-[blk404]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.4-rc5#n404
-[blk477]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.4-rc5#n477
-[cache1007]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1007
-[cache1073]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1073
-[cache1083]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1083
-[cache1187]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1187
-[cache1192]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1192
-[cache1252]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1252
-[cache1293]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1293
-[cache1332]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1332
-[cache1355]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1355
-[cache1369]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1369
-[cache1392]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1392
-[cache1410]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1410
-[cache1666]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1666
-[cache1675]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1675
-[cache1680]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1680
-[cache1691]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1691
-[cache1706]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1706
-[cache1716]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1716
-[cache1738]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1738
-[cache1746]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1746
-[cache1758]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1758
-[cache1769]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1769
-[cache1911]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1911
-[cache1916]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n1916
-[cache2026]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2026
-[cache2185]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2185
-[cache2211]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2211
-[cache255]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n255
-[cache257]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n257
-[cache2683]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2683
-[cache2694]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2694
-[cache2842]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n2842
-[cache3563]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n3563
-[cache9]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.4-rc5#n9
-[cacherst]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.4-rc5
-[cacherst11]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.4-rc5#n11
-[cacherst20]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.4-rc5#n20
-[core189]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.4-rc5#n189
-[core35]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.4-rc5#n35
-[core60]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.4-rc5#n60
-[core78]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.4-rc5#n78
-[core97]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.4-rc5#n97
-[dm1047]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1047
-[dm1114]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1114
-[dm1134]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1134
-[dm1147]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1147
-[dm1161]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1161
-[dm1386]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1386
-[dm1414]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1414
-[dm1430]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1430
-[dm1435]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1435
-[dm1437]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1437
-[dm1457]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1457
-[dm1736]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1736
-[dm1749]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1749
-[dm1767]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n1767
-[dm2018]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2018
-[dm2051]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2051
-[dm2057]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2057
-[dm2085]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2085
-[dm2086]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2086
-[dm2094]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2094
-[dm2104]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2104
-[dm2448]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2448
-[dm2534]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2534
-[dm2624]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2624
-[dm2864]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2864
-[dm2898]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2898
-[dm2909]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2909
-[dm2951]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2951
-[dm2996]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n2996
-[dm3004]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3004
-[dm3023]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3023
-[dm3031]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3031
-[dm3125]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3125
-[dm3132]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3132
-[dm3134]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3134
-[dm3137]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3137
-[dm3813]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3813
-[dm3825]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n3825
-[dm620]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n620
-[dm626]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n626
-[dm645]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n645
-[dm997]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.4-rc5#n997
-[dmdocs]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/?h=v7.4-rc5
-[dmh173]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n173
-[dmh185]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n185
-[dmh198]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n198
-[dmh215]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n215
-[dmh234]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n234
-[dmh254]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n254
-[dmh29]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n29
-[dmh312]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n312
-[dmh331]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n331
-[dmh358]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n358
-[dmh63]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n63
-[dmh710]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.4-rc5#n710
-[dmt1145]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1145
-[dmt1521]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1521
-[dmt1581]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1581
-[dmt1586]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1586
-[dmt1589]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1589
-[dmt1593]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n1593
-[dmt197]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n197
-[dmt2171]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n2171
-[dmt2195]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n2195
-[dmt30]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n30
-[dmt397]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n397
-[dmt686]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n686
-[dmt704]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n704
-[dmt719]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n719
-[dmt727]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n727
-[dmt733]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n733
-[dmt754]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n754
-[dmt759]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n759
-[dmt765]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n765
-[dmt770]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n770
-[dmt941]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n941
-[dmt981]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n981
-[dmt986]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.4-rc5#n986
-[ioc1274]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1274
-[ioc1280]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1280
-[ioc1284]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1284
-[ioc1311]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1311
-[ioc1331]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1331
-[ioc1363]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1363
-[ioc1617]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1617
-[ioc1639]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1639
-[ioc1649]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1649
-[ioc1666]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1666
-[ioc1687]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1687
-[ioc1702]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1702
-[ioc1985]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n1985
-[ioc2034]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n2034
-[ioc2299]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n2299
-[ioc977]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.4-rc5#n977
-[ioh293]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/dm-ioctl.h?h=v7.4-rc5#n293
-[lin202]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n202
-[lin28]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n28
-[lin3]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n3
-[lin61]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n61
-[lin82]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n82
-[lin96]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.4-rc5#n96
-[linearrst28]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/linear.rst?h=v7.4-rc5#n28
+[blk394]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.3#n394
+[blk395]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.3#n395
+[blk396]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.3#n396
+[blk398]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.3#n398
+[blk469]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/blk_types.h?h=v7.3#n469
+[cache1006]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1006
+[cache1072]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1072
+[cache1082]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1082
+[cache1186]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1186
+[cache1191]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1191
+[cache1251]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1251
+[cache1292]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1292
+[cache1331]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1331
+[cache1354]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1354
+[cache1368]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1368
+[cache1391]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1391
+[cache1409]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1409
+[cache1665]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1665
+[cache1674]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1674
+[cache1679]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1679
+[cache1690]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1690
+[cache1705]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1705
+[cache1715]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1715
+[cache1737]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1737
+[cache1745]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1745
+[cache1757]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1757
+[cache1768]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1768
+[cache1910]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1910
+[cache1915]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1915
+[cache2025]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2025
+[cache2184]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2184
+[cache2210]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2210
+[cache254]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n254
+[cache256]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n256
+[cache2676]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2676
+[cache2687]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2687
+[cache2835]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2835
+[cache3556]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n3556
+[cache9]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n9
+[cacherst]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.3
+[cacherst11]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.3#n11
+[cacherst20]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/cache.rst?h=v7.3#n20
+[core189]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.3#n189
+[core35]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.3#n35
+[core60]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.3#n60
+[core78]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.3#n78
+[core97]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-core.h?h=v7.3#n97
+[dm1047]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1047
+[dm1114]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1114
+[dm1134]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1134
+[dm1147]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1147
+[dm1161]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1161
+[dm1386]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1386
+[dm1414]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1414
+[dm1430]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1430
+[dm1435]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1435
+[dm1437]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1437
+[dm1457]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1457
+[dm1736]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1736
+[dm1749]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1749
+[dm1767]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1767
+[dm2013]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2013
+[dm2046]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2046
+[dm2052]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2052
+[dm2080]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2080
+[dm2081]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2081
+[dm2089]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2089
+[dm2099]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2099
+[dm2443]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2443
+[dm2529]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2529
+[dm2610]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2610
+[dm2855]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2855
+[dm2889]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2889
+[dm2900]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2900
+[dm2942]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2942
+[dm2987]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2987
+[dm2995]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n2995
+[dm3014]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3014
+[dm3022]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3022
+[dm3116]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3116
+[dm3123]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3123
+[dm3125]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3125
+[dm3128]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3128
+[dm3804]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3804
+[dm3816]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n3816
+[dm620]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n620
+[dm626]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n626
+[dm645]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n645
+[dm997]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n997
+[dmdocs]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/?h=v7.3
+[dmh173]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n173
+[dmh185]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n185
+[dmh198]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n198
+[dmh215]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n215
+[dmh234]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n234
+[dmh254]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n254
+[dmh29]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n29
+[dmh312]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n312
+[dmh331]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n331
+[dmh358]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n358
+[dmh63]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n63
+[dmh710]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/device-mapper.h?h=v7.3#n710
+[dmt1129]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1129
+[dmt1505]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1505
+[dmt1565]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1565
+[dmt1570]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1570
+[dmt1573]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1573
+[dmt1577]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n1577
+[dmt195]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n195
+[dmt2155]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n2155
+[dmt2179]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n2179
+[dmt30]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n30
+[dmt388]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n388
+[dmt670]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n670
+[dmt688]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n688
+[dmt703]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n703
+[dmt711]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n711
+[dmt717]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n717
+[dmt738]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n738
+[dmt743]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n743
+[dmt749]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n749
+[dmt754]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n754
+[dmt925]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n925
+[dmt965]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n965
+[dmt970]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n970
+[ioc1274]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1274
+[ioc1280]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1280
+[ioc1284]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1284
+[ioc1311]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1311
+[ioc1331]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1331
+[ioc1363]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1363
+[ioc1617]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1617
+[ioc1639]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1639
+[ioc1649]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1649
+[ioc1666]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1666
+[ioc1687]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1687
+[ioc1702]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1702
+[ioc1985]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1985
+[ioc2034]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n2034
+[ioc2299]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n2299
+[ioc977]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n977
+[ioh293]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/dm-ioctl.h?h=v7.3#n293
+[lin202]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n202
+[lin28]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n28
+[lin3]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n3
+[lin61]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n61
+[lin82]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n82
+[lin96]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-linear.c?h=v7.3#n96
+[linearrst28]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/linear.rst?h=v7.3#n28
 [lwn12734]: https://lwn.net/Articles/12734/
 [lwn215058]: https://lwn.net/Articles/215058/
 [lwn274292]: https://lwn.net/Articles/274292/
 [lwn298882]: https://lwn.net/Articles/298882/
 [lwn301919]: https://lwn.net/Articles/301919/
 [lwn540996]: https://lwn.net/Articles/540996/
-[mpath1161]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.4-rc5#n1161
-[mpath2299]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.4-rc5#n2299
-[mpath240]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.4-rc5#n240
-[pol21]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy.h?h=v7.4-rc5#n21
-[pol60]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy.h?h=v7.4-rc5#n60
-[rq412]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-rq.c?h=v7.4-rc5#n412
-[smq1858]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.4-rc5#n1858
-[smq1885]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.4-rc5#n1885
-[smq1909]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.4-rc5#n1909
-[tgt18]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.4-rc5#n18
-[tgt46]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.4-rc5#n46
-[tgt51]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.4-rc5#n51
-[thin1004]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1004
-[thin1009]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1009
-[thin1335]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1335
-[thin1338]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1338
-[thin1396]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1396
-[thin1415]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1415
-[thin1449]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1449
-[thin1473]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1473
-[thin1487]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1487
-[thin1490]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1490
-[thin1494]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1494
-[thin1501]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1501
-[thin1530]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1530
-[thin1545]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1545
-[thin1553]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1553
-[thin1600]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1600
-[thin1603]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1603
-[thin1614]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1614
-[thin1800]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1800
-[thin1888]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1888
-[thin1931]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1931
-[thin1934]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1934
-[thin1978]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n1978
-[thin203]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n203
-[thin2033]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2033
-[thin207]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n207
-[thin2110]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2110
-[thin2387]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2387
-[thin2403]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2403
-[thin2449]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2449
-[thin2551]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2551
-[thin2563]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2563
-[thin2583]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2583
-[thin2597]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2597
-[thin2605]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2605
-[thin2612]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2612
-[thin2646]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2646
-[thin2657]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2657
-[thin2722]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2722
-[thin2734]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2734
-[thin2740]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2740
-[thin2745]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2745
-[thin2754]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2754
-[thin2755]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2755
-[thin2765]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2765
-[thin2767]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2767
-[thin2784]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2784
-[thin2797]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2797
-[thin2864]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2864
-[thin2904]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n2904
-[thin3178]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3178
-[thin3274]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3274
-[thin33]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n33
-[thin3345]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3345
-[thin34]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n34
-[thin3450]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3450
-[thin3537]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3537
-[thin3855]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n3855
-[thin41]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n41
-[thin4109]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4109
-[thin4111]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4111
-[thin4172]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4172
-[thin4326]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4326
-[thin4493]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4493
-[thin4495]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4495
-[thin4553]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n4553
-[thin735]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n735
-[thin756]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n756
-[thin9]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n9
-[thin964]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.4-rc5#n964
-[thinrst]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.4-rc5
-[thinrst104]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.4-rc5#n104
-[thinrst165]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.4-rc5#n165
-[thinrst186]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.4-rc5#n186
-[thinrst192]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.4-rc5#n192
-[tm1174]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1174
-[tm1205]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1205
-[tm1218]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1218
-[tm1500]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1500
-[tm1521]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1521
-[tm1651]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n1651
-[tm20]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n20
-[tm68]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.4-rc5#n68
+[mdh41]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.h?h=v7.3#n41
+[mpath1159]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.3#n1159
+[mpath2300]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.3#n2300
+[mpath240]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-mpath.c?h=v7.3#n240
+[pol21]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy.h?h=v7.3#n21
+[pol60]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy.h?h=v7.3#n60
+[rq412]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-rq.c?h=v7.3#n412
+[smq1858]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.3#n1858
+[smq1885]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.3#n1885
+[smq1909]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.3#n1909
+[tgt18]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.3#n18
+[tgt46]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.3#n46
+[tgt51]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-target.c?h=v7.3#n51
+[thin1004]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1004
+[thin1009]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1009
+[thin1335]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1335
+[thin1338]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1338
+[thin1396]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1396
+[thin1415]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1415
+[thin1449]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1449
+[thin1473]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1473
+[thin1487]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1487
+[thin1490]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1490
+[thin1494]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1494
+[thin1501]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1501
+[thin1530]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1530
+[thin1545]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1545
+[thin1553]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1553
+[thin1600]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1600
+[thin1603]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1603
+[thin1614]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1614
+[thin1799]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1799
+[thin1887]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1887
+[thin1930]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1930
+[thin1933]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1933
+[thin1977]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n1977
+[thin203]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n203
+[thin2032]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2032
+[thin207]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n207
+[thin2109]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2109
+[thin2386]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2386
+[thin2402]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2402
+[thin2448]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2448
+[thin2548]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2548
+[thin2560]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2560
+[thin2580]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2580
+[thin2594]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2594
+[thin2602]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2602
+[thin2609]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2609
+[thin2643]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2643
+[thin2654]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2654
+[thin2719]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2719
+[thin2731]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2731
+[thin2737]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2737
+[thin2742]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2742
+[thin2751]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2751
+[thin2752]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2752
+[thin2762]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2762
+[thin2764]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2764
+[thin2781]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2781
+[thin2794]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2794
+[thin2861]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2861
+[thin2901]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2901
+[thin3175]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3175
+[thin3271]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3271
+[thin33]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n33
+[thin3342]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3342
+[thin34]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n34
+[thin3450]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3450
+[thin3537]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3537
+[thin3855]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3855
+[thin41]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n41
+[thin4109]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4109
+[thin4111]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4111
+[thin4172]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4172
+[thin4326]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4326
+[thin4493]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4493
+[thin4495]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4495
+[thin4553]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n4553
+[thin735]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n735
+[thin756]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n756
+[thin9]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n9
+[thin964]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n964
+[thinrst]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.3
+[thinrst104]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.3#n104
+[thinrst165]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.3#n165
+[thinrst186]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.3#n186
+[thinrst192]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/thin-provisioning.rst?h=v7.3#n192
+[tm1174]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1174
+[tm1205]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1205
+[tm1218]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1218
+[tm1497]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1497
+[tm1518]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1518
+[tm1648]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n1648
+[tm20]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n20
+[tm68]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin-metadata.c?h=v7.3#n68
 [c0fbb4d93b38b]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=0fbb4d93b38bce1f8235aacfa37e90ad8f011473
 [c1da177e4c3f4]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=1da177e4c3f41524e886b7f1b8a0c1fc7321cac2
 [c3241b1d3e0aa]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=3241b1d3e0aaafbfcd320f4d71ade629728cc4f4
