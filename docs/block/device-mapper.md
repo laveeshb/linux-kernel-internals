@@ -247,7 +247,7 @@ A target type is a `struct target_type`: a name, a version, feature flags and a 
 
 `status`, `message`, `iterate_devices` and `io_hints` are also members of the struct ([device-mapper.h:215-221][dmh215]). A target's constructor opens the underlying devices with `dm_get_device()` ([device-mapper.h:185-186][dmh185]). Each range has a `struct dm_target` with its `begin`, `len` and optional `max_io_len` ([device-mapper.h:312-321][dmh312]).
 
-Targets are kept in a list under a read-write semaphore ([dm-target.c:18-19][tgt18]). When the named type is missing, the core runs `request_module("dm-%s", name)` and looks again ([dm-target.c:46-49][tgt46], [dm-target.c:51-58][tgt51]).
+Target types are kept in a list under a read-write semaphore ([dm-target.c:18-19][tgt18]). When the named type is missing, the core runs `request_module("dm-%s", name)` and looks again ([dm-target.c:46-49][tgt46], [dm-target.c:51-58][tgt51]).
 
 The feature flags that these targets set, from their `target_type` definitions (`multipath` is included for comparison):
 
