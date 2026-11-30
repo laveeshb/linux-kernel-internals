@@ -194,7 +194,7 @@ Steps 1 to 4 describe normal reads and writes. A discard, secure-erase or write-
 1. **Clone.** `__split_and_process_bio()` finds the target for the current sector ([dm.c:1736][dm1736]) and limits the length to the target's maximum I/O length and the sectors left ([dm.c:1749][dm1749]). `alloc_tio()` supplies the clone: the first one is embedded in the per-I/O structure `dm_io`, later ones come from `bio_alloc_clone()` ([dm.c:620-626][dm620]). The clone's default device is the mapped device itself, so the target must change it before the bio is issued ([dm.c:645-646][dm645]).
 2. **Split.** A bio that crosses a target boundary is handled in pieces. The part that was not mapped is trimmed and resubmitted with `submit_bio_noacct()`, so that it runs "*after* bios already submitted have been completely processed" ([dm.c:2046-2053][dm2046]).
 3. **Map.** `__map_bio()` sets `clone_endio()` as the completion function ([dm.c:1414][dm1414]) and calls the target's `map`; the `linear` and `stripe` targets are called directly, without the function pointer ([dm.c:1430-1435][dm1430]).
-4. **Complete.** `clone_endio()` calls the target's optional `end_io` ([dm.c:1114-1115][dm1114]); if that returns `DM_ENDIO_INCOMPLETE` the target keeps the clone ([dm.c:1134-1136][dm1134]), otherwise the core drops a reference on the `dm_io` ([dm.c:1147-1148][dm1147]). The `dm_io` starts with two references, one for submission and one for completion ([dm.c:590-591][dm588]), and the original bio completes when the last reference is dropped ([dm.c:1047-1055][dm1047]).
+4. **Complete.** `clone_endio()` calls the target's optional `end_io` ([dm.c:1114-1115][dm1114]); if that returns `DM_ENDIO_INCOMPLETE` the target keeps the clone ([dm.c:1134-1136][dm1134]), otherwise the core drops a reference on the `dm_io` ([dm.c:1147-1148][dm1147]). The `dm_io` starts with two references, one for submission and one for completion ([dm.c:590-591][dm588]), and the original bio completes when the last reference is dropped ([dm.c:1047-1055][dm1047]), except for a requeued bio and a flush with data, which are handled as described below.
 
 **A bio that crosses a target boundary** is mapped in passes. The length of each clone is limited to the end of its target ([dm.c:1161-1166][dm1161]); the rest of the bio is trimmed and submitted again ([dm.c:2046-2053][dm2046]):
 
@@ -222,7 +222,7 @@ What `map` returns decides what the core does next ([dm.c:1437-1460][dm1437], va
 !!! warning "`DM_MAPIO_DELAY_REQUEUE` is not a bio-based return value"
     The value is defined next to the others, but the switch in `__map_bio()` has no case for it and ends in `BUG()` ([dm.c:1457-1459][dm1457]). The request-based path handles it ([dm-rq.c:412][rq412]).
 
-**Flushes and discards.** A target asks for the number of copies of a flush, discard or secure-erase bio it wants, using `num_flush_bios`, `num_discard_bios` and `num_secure_erase_bios` ([device-mapper.h:331-343][dmh331]). A flush with data is split into an empty flush followed by the data, except when the table has one underlying device and its targets set `flush_bypasses_map`: then it is passed whole to `__split_and_process_bio()`, and the target's `map` is still called ([dm.c:2013-2043][dm2013], single-device test at [dm.c:2024-2026][dm2025]).
+**Flushes and discards.** A target asks for the number of copies of a flush, discard or secure-erase bio it wants, using `num_flush_bios`, `num_discard_bios`, `num_secure_erase_bios` and `num_write_zeroes_bios` ([device-mapper.h:331-343][dmh331]). A flush with data is split into an empty flush followed by the data, except when the table has one underlying device and its targets set `flush_bypasses_map`: then it is passed whole to `__split_and_process_bio()`, and the target's `map` is still called ([dm.c:2013-2043][dm2013], single-device test at [dm.c:2024-2026][dm2025]). The table-wide `flush_bypasses_map` flag is true only when every target sets it ([dm-table.c:763-764][dmt763]); in that case an *empty* flush ignores `num_flush_bios` and is sent as one clone to each underlying device, with no target attached, so it never reaches the targets' `map` or `end_io` ([dm.c:1571-1593][dm1571]). A target that asks for no copies of a discard, secure-erase or write-zeroes bio makes the bio fail with `BLK_STS_NOTSUPP` ([dm.c:1677-1678][dm1675]).
 
 ## Bio-based and request-based devices
 
@@ -240,7 +240,7 @@ A target type is a `struct target_type`: a name, a version, feature flags and a 
 |---|---|
 | `ctr` | When the range is added to a table ([dm-table.c:749][dmt749]) |
 | `dtr` | When the table is destroyed ([dm-table.c:195-196][dmt195]) |
-| `map` | For each clone of a bio-based I/O; `linear` and `stripe` are called directly ([dm.c:1430-1435][dm1430]) |
+| `map` | For each clone of a bio-based I/O that the core maps to this target (not for an empty flush when every target in the table sets `flush_bypasses_map`, see "Flushes and discards"); `linear` and `stripe` are called directly ([dm.c:1430-1435][dm1430]) |
 | `end_io` | When the clone completes ([dm.c:1114-1115][dm1114]) |
 | `presuspend`, `postsuspend` | Around a suspend ([dm-table.c:2155-2178][dmt2155]) |
 | `preresume`, `resume` | While resuming ([dm-table.c:2179-2205][dmt2179]) |
@@ -268,7 +268,7 @@ The other flags, for example `DM_TARGET_PASSES_CRYPTO` and `DM_TARGET_NOWAIT`, a
 | Table line | `<dev_path> <offset>` ([dm-linear.c:28][lin28]) | pool: `<metadata dev> <data dev> <data block size> <low water mark>` ([dm-thin.c:3271-3274][thin3271]); thin: `<pool_dev> <dev_id> [origin_dev]` ([dm-thin.c:4172][thin4172]) | `<metadata dev> <cache dev> <origin dev> <block size> <#feature args> [<feature arg>]* <policy> <#policy args> [<policy arg>]*` ([dm-cache-target.c:2025-2027][cache2025]) |
 | Has a metadata device | ✗ | ✓ | ✓ |
 | `map` returns | always `DM_MAPIO_REMAPPED` ([dm-linear.c:96][lin96]) | thin: `REMAPPED` only for a mapped, unshared block that is not held in a cell, `SUBMITTED` otherwise ([dm-thin.c:2731-2808][thin2731]); thin-pool: always `REMAPPED` ([dm-thin.c:3450][thin3450]) | `REMAPPED`, or `SUBMITTED` when the target takes the bio over ([dm-cache-target.c:1674][cache1674], [dm-cache-target.c:1768][cache1768]) |
-| Modes | none | pool modes ([below](#running-out-of-space)) | writeback, writethrough, passthrough ([below](#three-io-modes)) |
+| Modes | none | pool modes ([below](#running-out-of-space)) | writeback, writethrough, passthrough ([below](#three-io-modes)); it also has metadata modes `CM_WRITE`, `CM_READ_ONLY` and `CM_FAIL` ([dm-cache-target.c:247-252][cache247]) |
 
 ## linear: the smallest target
 
@@ -293,7 +293,7 @@ int linear_map(struct dm_target *ti, struct bio *bio)
 }
 ```
 
-*Quoted from [dm-linear.c:82-97][lin82].* It returns `DM_MAPIO_REMAPPED`, so the core submits the clone. The constructor asks for one copy each of flush, discard, secure-erase and write-zeroes bios and sets `flush_bypasses_map` ([dm-linear.c:61-65][lin61]).
+*Quoted from [dm-linear.c:82-97][lin82].* It returns `DM_MAPIO_REMAPPED`, so the core submits the clone. The constructor asks for one copy each of flush, discard, secure-erase and write-zeroes bios and sets `flush_bypasses_map` ([dm-linear.c:61-65][lin61]). In a table made only of such targets, an empty flush is therefore sent to the underlying devices without calling `linear_map()` (see "Flushes and discards").
 
 ## thin provisioning
 
@@ -357,7 +357,7 @@ flowchart TD
     D -- "not mapped, write" --> P["allocate a data block"]
     P --> Q{"external<br/>origin?"}
     Q -- yes --> E["copy from the origin<br/>(not for a whole-block write;<br/>zeroed past the origin's end,<br/>if zeroing is on)"]
-    Q -- no --> F["zero the block unless the<br/>write covers all of it"]
+    Q -- no --> F["zero the block unless the<br/>write covers all of it<br/>or zeroing is off"]
     S --> M["insert mapping<br/>release held bios"]
     E --> M
     F --> M
@@ -369,7 +369,7 @@ The anchors for the diagram:
 
 - Flushes and discards go to the worker ([dm-thin.c:2742-2745][thin2742]). A hit on a mapped, unshared block is remapped ([dm-thin.c:2781-2792][thin2781]). A shared block, or a lookup result of `-ENODATA` or `-EWOULDBLOCK` (`-EWOULDBLOCK`: the lookup would need metadata I/O), goes to the worker ([dm-thin.c:2762-2779][thin2762], [dm-thin.c:2794-2797][thin2794]).
 - A write to a shared block breaks the sharing (an empty flush bio does not: the condition is a write with data, [dm-thin.c:1887][thin1887]); a read of one is remapped to the shared block ([dm-thin.c:1887-1899][thin1887]). `break_sharing()` allocates a new block and copies the old data into it ([dm-thin.c:1799-1812][thin1799]), and the copy is skipped when the write covers the whole block ([dm-thin.c:1335-1339][thin1335]).
-- A read of an unmapped block is filled with zeroes and completed without touching the data device ([dm-thin.c:1923-1928][thin1923]), or, for a thin device created with an external origin (the optional `origin_dev` in the table line, opened read-only, [dm-thin.c:4216][thin4216]), read from the origin ([dm-thin.c:1977-1992][thin1977]). A write with data allocates a data block ([dm-thin.c:1930][thin1930]); an empty flush is remapped without provisioning ([dm-thin.c:1909-1918][thin1909]). The new block is then filled by copying from the origin if there is one ([dm-thin.c:1933-1934][thin1933]), except that for a block that straddles the end of the origin only the part inside it is copied, and a block wholly past the end is zeroed instead ([dm-thin.c:1415-1426][thin1415]). For the straddling block the tail is zeroed only when zeroing is turned on ([dm-thin.c:1356-1357][thin1356]), and for a block wholly past the end only when zeroing is turned on and the write does not cover the whole block ([dm-thin.c:1396-1404][thin1396]). The copy is skipped for a whole-block write ([dm-thin.c:1335-1339][thin1335]). Without an origin, the block is zeroed unless the write covers all of it or zeroing is turned off ([dm-thin.c:1396-1404][thin1396]).
+- A read of an unmapped block is filled with zeroes and completed without touching the data device ([dm-thin.c:1923-1928][thin1923]), or, for a thin device created with an external origin (the optional `origin_dev` in the table line, opened read-only, [dm-thin.c:4216][thin4216]), read from the origin when the block lies inside it; a read that straddles the end of the origin is zero-filled and truncated, and one wholly past the end is zero-filled and completed without being issued ([dm-thin.c:1977-1992][thin1977]). A write with data allocates a data block ([dm-thin.c:1930][thin1930]); an empty flush is remapped without provisioning ([dm-thin.c:1909-1918][thin1909]). The new block is then filled by copying from the origin if there is one ([dm-thin.c:1933-1934][thin1933]), except that for a block that straddles the end of the origin only the part inside it is copied, and a block wholly past the end is zeroed instead ([dm-thin.c:1415-1426][thin1415]). For the straddling block the tail is zeroed only when zeroing is turned on ([dm-thin.c:1356-1357][thin1356]), and for a block wholly past the end only when zeroing is turned on and the write does not cover the whole block ([dm-thin.c:1396-1404][thin1396]). The copy is skipped for a whole-block write ([dm-thin.c:1335-1339][thin1335]). Without an origin, the block is zeroed unless the write covers all of it or zeroing is turned off ([dm-thin.c:1396-1404][thin1396]).
 - `process_prepared_mapping()` inserts the mapping and releases the held bios ([dm-thin.c:1004-1029][thin1004]).
 
 ### When metadata reaches disk
@@ -392,7 +392,7 @@ sequenceDiagram
     W->>D: other bios are submitted
 ```
 
-The pool worker also commits when the transaction has changed and more than `COMMIT_PERIOD` (one second) has passed since the last commit ([dm-thin.c:2386-2387][thin2386], [dm-thin.c:33][thin33], [dm-thin.c:2109-2113][thin2109]). After a commit, a waiting bio that is a `REQ_PREFLUSH` is completed without being sent down, because "The data device was flushed as part of metadata commit"; the others are submitted ([dm-thin.c:2402-2410][thin2402]).
+The pool worker also commits when the transaction has changed and more than `COMMIT_PERIOD` (one second) has passed since the last commit ([dm-thin.c:2386-2387][thin2386], [dm-thin.c:33][thin33], [dm-thin.c:2109-2113][thin2109]). After a commit, a waiting bio that is a `REQ_PREFLUSH` is completed without being sent down, because "The data device was flushed as part of metadata commit"; the others are submitted ([dm-thin.c:2402-2410][thin2402]). A whole-block overwrite with a flush or FUA flag is already on the data device by then and sits on a second list, `deferred_flush_completions`; after the commit it is completed with `bio_endio()`, not submitted ([dm-thin.c:987-989][thin987], [dm-thin.c:2399-2400][thin2399]).
 
 ### Snapshots
 
@@ -449,7 +449,7 @@ stateDiagram-v2
 | out of `PM_FAIL` | Never: "we never let the pool move out of the old mode" ([dm-thin.c:2560-2565][thin2560]) |
 | to `PM_WRITE` when `needs_check` is set | Refused: from another mode the pool stays where it is, and a pool already in `PM_WRITE` is moved to `PM_READ_ONLY` ([dm-thin.c:2548-2558][thin2548]) |
 | `PM_OUT_OF_METADATA_SPACE` → `PM_WRITE` | The pool sets `PM_WRITE` when the metadata device is grown ([dm-thin.c:3537-3538][thin3537]); the source comment says the mode "may switch back to WRITE on metadata resize" ([dm-thin.c:207-209][thin207]) |
-| Table reload | For a newly loaded table, `bind_control_target()` asks for the mode in the new table's features, `PM_WRITE` by default and `PM_READ_ONLY` with the `read_only` argument, subject to the `needs_check` and `PM_FAIL` rules above ([dm-thin.c:2861-2882][thin2861], [dm-thin.c:2901][thin2901], [dm-thin.c:3175-3176][thin3175]) |
+| Table reload | When a newly loaded table is resumed, `pool_preresume()` calls `bind_control_target()`, which asks for the mode in the new table's features, `PM_WRITE` by default and `PM_READ_ONLY` with the `read_only` argument, subject to the `needs_check` and `PM_FAIL` rules above ([dm-thin.c:2861-2882][thin2861], [dm-thin.c:2901][thin2901], [dm-thin.c:3175-3176][thin3175]) |
 
 The diagram shows representative edges. `metadata_operation_failed()` sets `PM_READ_ONLY` whatever the current mode, except that `PM_FAIL` is never left ([dm-thin.c:2654-2660][thin2654], [dm-thin.c:2560-2565][thin2560]), and `commit()` refuses to run only from `PM_OUT_OF_METADATA_SPACE` upward ([dm-thin.c:1487-1488][thin1487]), so a commit can also degrade the pool from `PM_OUT_OF_DATA_SPACE`.
 
@@ -460,8 +460,8 @@ What each mode does with a bio:
 | `PM_WRITE` | metadata may be changed | Served normally |
 | `PM_OUT_OF_DATA_SPACE` | metadata may be changed, though data may not be allocated | Uses the read-only handlers for bios and cells; discards and prepared mappings keep their write-mode handlers ([dm-thin.c:2602-2607][thin2602]); a bio that is unserviceable is held on a retry list unless `error_if_no_space` is set ([dm-thin.c:1600-1601][thin1600], [dm-thin.c:1614-1623][thin1614]) |
 | `PM_OUT_OF_METADATA_SPACE` | like read-only, but may switch back to write on a metadata resize; reported as read-only | Same bio path as `PM_READ_ONLY` ([dm-thin.c:2580-2587][thin2580]); an unserviceable bio fails with an I/O error ([dm-thin.c:1603-1606][thin1603]) |
-| `PM_READ_ONLY` | metadata may not be changed | A bio to a mapped block is remapped, except a write to a shared block; a read of an unmapped block is zero-filled (or read from the external origin); a write to a shared or unmapped block is unserviceable and fails ([dm-thin.c:2032-2063][thin2032]) |
-| `PM_FAIL` | all I/O fails | Every bio fails, except that a thin device in requeue mode ends it with `BLK_STS_DM_REQUEUE` instead ([dm-thin.c:2731-2740][thin2731]) |
+| `PM_READ_ONLY` | metadata may not be changed | A bio to a mapped block is remapped, except a write to a shared block; a read of an unmapped block is zero-filled (or read from the external origin); a write with data to a shared block, and any write to an unmapped block, is unserviceable and fails; an empty flush to a shared block is remapped ([dm-thin.c:2032-2063][thin2032]) |
+| `PM_FAIL` | all I/O fails | Every bio to a thin device fails, except that a thin device in requeue mode ends it with `BLK_STS_DM_REQUEUE` instead ([dm-thin.c:2731-2740][thin2731]); bios to the pool device itself are still remapped to the data device in every mode ([dm-thin.c:3438-3450][thin3438]) |
 
 When free data blocks drop to the low water mark the pool raises an event on the device once, until the flag is cleared again on resume ([dm-thin.c:3636][thin3636]; set at [dm-thin.c:1501-1510][thin1501]). An event increments the device's event counter and wakes anything waiting on it ([dm.c:2443-2457][dm2443]). `alloc_data_block()` tries a commit before giving up on an empty pool ([dm-thin.c:1530-1548][thin1530]). A code comment says that a frequently seen `PM_OUT_OF_DATA_SPACE` means the low water mark should be adjusted ([dm-thin.c:2594-2600][thin2594]).
 
@@ -487,7 +487,7 @@ In writethrough mode, a write hit on a block that is already dirty, for example 
 
 ### The map path
 
-`cache_map()` sends bios for the partial block at the end of the origin straight to the origin, because those blocks are not cached ([dm-cache-target.c:2676-2685][cache2676]). It defers discards and flush or FUA bios to a worker ([dm-cache-target.c:2687-2690][cache2687], [dm-cache-target.c:1006-1009][cache1006]). Everything else goes to `map_bio()`, which takes a shared lock on the block and asks the policy about it ([dm-cache-target.c:1665-1697][cache1665]).
+`cache_map()` sends bios for the partial block at the end of the origin straight to the origin, because those blocks are not cached ([dm-cache-target.c:2676-2685][cache2676]). It defers discards and flush or FUA bios to a worker ([dm-cache-target.c:2687-2690][cache2687], [dm-cache-target.c:1006-1009][cache1006]). Of the bios the worker receives, `REQ_PREFLUSH` goes to `process_flush_bio()`, a discard to `process_discard_bio()` and anything else, including a FUA write without `REQ_PREFLUSH`, to `process_bio()` and so to `map_bio()` ([dm-cache-target.c:1865-1873][cache1865]). Every other bio goes to `map_bio()` directly, which takes a shared lock on the block and asks the policy about it ([dm-cache-target.c:1665-1697][cache1665]).
 
 ```mermaid
 flowchart TD
@@ -495,6 +495,7 @@ flowchart TD
     B -- yes --> O1["origin"]
     B -- no --> C{"discard, flush<br/>or FUA?"}
     C -- yes --> W["worker"]
+    W -- "FUA without PREFLUSH" --> D
     C -- no --> D{"policy lookup"}
     D -- miss --> O2["origin"]
     D -- "writeback mode, miss, whole-block<br/>write or discarded block, and the<br/>policy returns a promotion" --> MG["start a migration<br/>with this bio"]
@@ -504,7 +505,7 @@ flowchart TD
     F -- yes --> BOTH["origin and cache"]
     F -- no --> CA
     E -- "passthrough" --> G{"write?"}
-    G -- yes --> INV["invalidate the cache block"]
+    G -- yes --> INV["invalidate the cache block,<br/>commit, then remap to the origin"]
     G -- no --> O3["origin"]
 ```
 
@@ -563,7 +564,7 @@ timeline
 | 2002-10-15 | The ioctl interface to device-mapper is posted: "Provide a traditional ioctl based interface to control device-mapper from userland." | [LWN: Device-mapper submission 6/7][lwn12734] |
 | 2.6.12 (tag `v2.6.12-rc2`, 2005-04-16, the first commit in the git history) | `dm-linear.c` and `dm-ioctl.c` already exist; `dm-linear.c` carries "Copyright (C) 2001-2003 Sistina Software (UK) Limited." ([dm-linear.c:3][lin3]) | [`1da177e4c3f4`][c1da177e4c3f4] |
 | 2006-12-19 | RFC for request-based DM: "Hook for I/O mapping is at request_fn after merging and sorting by I/O scheduler, instead of make_request_fn." | [LWN: rqbased-dm][lwn215058] |
-| 2008-03-19 | The series is reposted for discussion: "Currently, device-mapper (dm) is implemented as a stacking block device at bio level." | [LWN: request stacking and request-based dm-multipath][lwn274292] |
+| 2008-03-19 | The series is posted as an RFC: "Currently, device-mapper (dm) is implemented as a stacking block device at bio level." | [LWN: request stacking and request-based dm-multipath][lwn274292] |
 | 2008-09-12, 2008-10-03 | Later postings of the series: 13 patches, then 8 patches | [LWN 13 patches][lwn298882], [LWN 8 patches][lwn301919] |
 | 2.6.31 (2009-06-22) | Request-based DM is prepared and enabled | [`cec47e3d4a86`][ccec47e3d4a86], [`e6ee8c0b7675`][ce6ee8c0b7675] |
 | 3.2 (2011-10-31) | Persistent-data library, then thin provisioning | [`3241b1d3e0aa`][c3241b1d3e0aa], [`991d9fa02da0`][c991d9fa02da0] |
@@ -581,7 +582,7 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 | Thin provisioning and persistent data (3.2) | 2011-07-08, "[PATCH 0/3] initial release of dm thin provisioning target" ([cover][lore-thin0]), with the library as [2/3][lore-thin2] and the target as [3/3][lore-thin3] | Posted by Mike Snitzer; the body names Joe Thornber as the author; the commit message is a reworded form of the 3/3 text |
 | Cache target (3.9) | 2012-12-13, "[PATCH 8/8] [dm-cache] cache target" ([8/8][lore-cache8]) | The first posting of the code; its message has no description, the commit message adds one |
 | `dm_submit_bio_remap()` (5.18) | 2022-02-10, "[PATCH 10/14] dm: add dm_submit_bio_remap interface" ([v1][lore-remap1]); 2022-02-11, "[PATCH v2 11/14]" ([v2][lore-remap2]) | The commit message extends the v2 text (adds the `xchg` and `bio_endio` paragraphs) |
-| Bio splitting and I/O accounting (5.19) | 2022-04-17, "[dm-5.19 PATCH 16/21] dm: improve bio splitting and associated IO accounting" ([16/21][lore-split16]) | The body names Ming Lei as the author; the commit message matches the posting |
+| Bio splitting and I/O accounting (5.19) | April 2022, "[dm-5.19 PATCH 16/21] dm: improve bio splitting and associated IO accounting" ([16/21][lore-split16]) | The body names Ming Lei as the author; the commit message matches the posting |
 
 ## Further reading
 
@@ -879,3 +880,11 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 [smq1254]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-policy-smq.c?h=v7.3#n1254
 [dm1524]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1524
 [thin2731]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2731
+[dmt763]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n763
+[dm1571]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1571
+[dm1675]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1677
+[thin3438]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n3438
+[thin987]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n987
+[thin2399]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-thin.c?h=v7.3#n2399
+[cache1865]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1865
+[cache247]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n247
