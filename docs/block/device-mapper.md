@@ -2,7 +2,7 @@
 
 > How the kernel builds a virtual block device from a table of ranges, and what the linear, thin-provisioning and cache targets do with it
 
-Source links point at Linux v7.3, the tree this page was checked against. Release numbers are mainline releases. Dates are author dates for commits and the dates shown on the page for LWN postings.
+Source links point at [Linux v7.3][v73], the tree this page was checked against. Release numbers are mainline releases. Dates are author dates for commits and the dates shown on the page for LWN postings.
 
 **Find your way**
 
@@ -843,3 +843,4 @@ The original list postings for the thin-provisioning (2011) and cache (2013) com
 [ccec47e3d4a86]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=cec47e3d4a861e1d942b3a580d0bbef2700d2bb2
 [ce5863d9ad754]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e5863d9ad754926e7d3f38b43ac8bd48ef73b097
 [ce6ee8c0b7675]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e6ee8c0b767540f59e20da3ced282601db8aa502
+[v73]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/?h=v7.3
