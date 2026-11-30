@@ -69,7 +69,7 @@ A device is either *bio-based* or *request-based* (see [below](#bio-based-and-re
 
 !!! info "Terms used on this page"
     - **bio**: the block layer's I/O descriptor; see [bio and request structures](bio-request.md).
-    - **clone**: a copy of a bio made by the core, usually for one target (the clones of an empty flush in a bypass table have none), made with `bio_alloc_clone()`. The first clone of an I/O is allocated together with its `dm_io` ([dm.c:576][dm576]); later ones are allocated separately ([dm.c:626][dm626]).
+    - **clone**: a copy of a bio made by the core, usually for one target (the clones of an empty flush in a bypass table have none), made with `bio_alloc_clone()`. The first clone of an I/O is allocated together with its `dm_io` ([dm.c:577][dm576]); later ones are allocated separately ([dm.c:626][dm626]).
     - **flush and FUA**: `REQ_PREFLUSH` is a "request for cache flush" ([blk_types.h:395][blk395]) and `REQ_FUA` is "forced unit access" ([blk_types.h:394][blk394]). `op_is_flush()` is true for either ([blk_types.h:469-472][blk469]).
     - **`REQ_NOWAIT` and read-ahead**: `REQ_NOWAIT` means "Don't wait if request will block" ([blk_types.h:398][blk398]); `REQ_RAHEAD` means "read ahead, can fail anytime" ([blk_types.h:396][blk396]).
     - **SRCU**: a read-side locking scheme whose readers may sleep; see [SRCU](../locking/srcu.md). The core uses it to find out when no thread is still using an old table.
@@ -460,7 +460,7 @@ What each mode does with a bio:
 | `PM_WRITE` | metadata may be changed | Served normally |
 | `PM_OUT_OF_DATA_SPACE` | metadata may be changed, though data may not be allocated | Uses the read-only handlers for bios and cells; discards and prepared mappings keep their write-mode handlers ([dm-thin.c:2602-2607][thin2602]); a bio that is unserviceable is held on a retry list unless `error_if_no_space` is set ([dm-thin.c:1600-1601][thin1600], [dm-thin.c:1614-1623][thin1614]) |
 | `PM_OUT_OF_METADATA_SPACE` | like read-only, but may switch back to write on a metadata resize; reported as read-only | Same bio path as `PM_READ_ONLY` ([dm-thin.c:2580-2587][thin2580]); an unserviceable bio fails with an I/O error ([dm-thin.c:1603-1606][thin1603]) |
-| `PM_READ_ONLY` | metadata may not be changed | A bio to a mapped block is remapped, except a write with data to a shared block; a read of an unmapped block is zero-filled (or read from the external origin); a write with data to a shared block, and any write to an unmapped block, is unserviceable and fails; an empty flush to a shared block is remapped ([dm-thin.c:2032-2063][thin2032]) |
+| `PM_READ_ONLY` | metadata may not be changed | A read or write to a mapped block is remapped, except a write with data to a shared block; a discard is completed without being remapped ([dm-thin.c:2584-2586][thin2583]); a read of an unmapped block is zero-filled (or read from the external origin); a write with data to a shared block, and any write to an unmapped block, is unserviceable and fails; an empty flush to a shared block is remapped ([dm-thin.c:2032-2063][thin2032]) |
 | `PM_FAIL` | all I/O fails | Every bio to a thin device fails, except that a thin device in requeue mode ends it with `BLK_STS_DM_REQUEUE` instead ([dm-thin.c:2731-2740][thin2731]); bios to the pool device itself are still remapped to the data device in every mode ([dm-thin.c:3438-3450][thin3438]) |
 
 When free data blocks drop to the low water mark the pool raises an event on the device once, until the flag is cleared again on resume ([dm-thin.c:3636][thin3636]; set at [dm-thin.c:1501-1510][thin1501]). An event increments the device's event counter and wakes anything waiting on it ([dm.c:2443-2457][dm2443]). `alloc_data_block()` tries a commit before giving up on an empty pool ([dm-thin.c:1530-1548][thin1530]). A code comment says that a frequently seen `PM_OUT_OF_DATA_SPACE` means the low water mark should be adjusted ([dm-thin.c:2594-2600][thin2594]).
@@ -509,9 +509,9 @@ flowchart TD
     G -- no --> O3["origin"]
 ```
 
-- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1715-1718][cache1715]), The code also ends a bio whose per-bio request number is not zero, with a comment calling it "a duplicate writethrough io" for a demoted block ([dm-cache-target.c:1716-1725][cache1719]); at v7.3 writethrough duplicates a write with `bio_alloc_clone()` and `bio_chain()` ([dm-cache-target.c:830-845][cache830]), and the target asks for two copies of a flush, which take `process_flush_bio()` instead ([dm-cache-target.c:2435][cache2435], [dm-cache-target.c:1868-1869][cache1868]). In writeback mode, when the bio is for a discarded block or writes a whole block and the policy returns a promotion, a migration is started with the bio instead ([dm-cache-target.c:1690-1695][cache1690]).
+- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1715-1718][cache1715]). The code also ends a bio whose per-bio request number is not zero, with a comment calling it "a duplicate writethrough io" for a demoted block ([dm-cache-target.c:1716-1725][cache1719]); at v7.3 writethrough duplicates a write with `bio_alloc_clone()` and `bio_chain()` ([dm-cache-target.c:830-845][cache830]), and the target asks for two copies of a flush, which take `process_flush_bio()` instead ([dm-cache-target.c:2435][cache2435], [dm-cache-target.c:1866-1867][cache1868]). In writeback mode, when the bio is for a discarded block or writes a whole block and the policy returns a promotion, a migration is started with the bio instead ([dm-cache-target.c:1690-1695][cache1690]).
 - **Hit:** as in the table above ([dm-cache-target.c:1737-1750][cache1737]).
-- **FUA:** the bio is issued after the metadata commit ([dm-cache-target.c:1757-1765][cache1757]).
+- **FUA:** a bio that reaches this point is issued after the metadata commit ([dm-cache-target.c:1757-1765][cache1757]). A FUA write that instead starts a migration with the bio, as in the miss case above, is written to the cache by `overwrite()` and ended by `mg_complete()` once the mapping is inserted, without that commit step ([dm-cache-target.c:1144-1163][cache1144], [dm-cache-target.c:1191-1198][cache1191], [dm-cache-target.c:1252-1263][cache1252]).
 
 ### The policy decides what moves
 
@@ -531,7 +531,7 @@ flowchart TD
     H --> K["complete: clear the dirty bit where the code does,<br/>tell the policy, unlock the block, replay held bios"]
     I --> K
     J --> K
-    A -- "writeback mode, and the bio is for a discarded block<br/>or writes a whole block: the policy returns a promotion at once" --> D2["mg_start with the bio:<br/>lock reads and writes"]
+    A -- "writeback mode, and the bio is for a discarded block<br/>or writes a whole block: if the policy returns a promotion at once" --> D2["mg_start with the bio:<br/>lock reads and writes"]
     D2 --> E2["overwrite(): write the bio<br/>into the cache block"]
     E2 --> H
 ```
@@ -896,6 +896,8 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 [dm1589]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1589
 [cache830]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n830
 [cache2435]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2435
-[cache1868]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1868
+[cache1868]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1866
 [dmt486]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n486
-[dm576]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n576
+[dm576]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n577
+[cache1144]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1144
+[cache1252]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1252
