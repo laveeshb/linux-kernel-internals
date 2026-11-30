@@ -397,6 +397,7 @@ nav:
       - I/O Schedulers: block/io-schedulers.md
       - Block Cgroup (I/O Control): block/blk-cgroup.md
       - NVMe Driver: block/nvme.md
+      - Device Mapper (Core and Targets): block/device-mapper.md
       - dm-verity (Integrity): block/dm-verity.md
       - War Stories: block/war-stories.md
       - Observability: block/block-observability.md

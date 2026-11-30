@@ -49,9 +49,10 @@ The relevant directories are `block/` (core, blk-mq, schedulers), `drivers/nvme/
 5. **[I/O Schedulers](io-schedulers.md)** — BFQ, mq-deadline, and Kyber: what each optimizes for
 6. **[Block Cgroup (I/O Control)](blk-cgroup.md)** — dividing a device's bandwidth between cgroups
 7. **[NVMe Driver](nvme.md)** — how a real modern driver plugs into blk-mq via submission/completion queues
-8. **[Device Mapper: dm-verity](dm-verity.md)** — stacking a virtual block device for integrity verification
-9. **[Observability](block-observability.md)** — seeing what the block layer is doing, from counters to blktrace
-10. **[War Stories](war-stories.md)** — real block-layer bugs and what they taught
+8. **[Device Mapper: Core and Targets](device-mapper.md)** — how a virtual block device is built from a table, with the linear, thin and cache targets
+9. **[Device Mapper: dm-verity](dm-verity.md)** — stacking a virtual block device for integrity verification
+10. **[Observability](block-observability.md)** — seeing what the block layer is doing, from counters to blktrace
+11. **[War Stories](war-stories.md)** — real block-layer bugs and what they taught
 
 ### What you'll learn
 
@@ -73,6 +74,7 @@ The relevant directories are `block/` (core, blk-mq, schedulers), `drivers/nvme/
 | [I/O Schedulers](io-schedulers.md) | BFQ, mq-deadline, and Kyber |
 | [Block Cgroup (I/O Control)](blk-cgroup.md) | Dividing device bandwidth per cgroup (`io.max` / `io.weight` / `io.latency`) |
 | [NVMe Driver](nvme.md) | PCIe SSD architecture, submission/completion queues, blk-mq integration |
+| [Device Mapper: Core and Targets](device-mapper.md) | Tables, the bio path, suspend and swap, and the linear, thin-provisioning and cache targets |
 | [Device Mapper: dm-verity](dm-verity.md) | Merkle-tree block integrity verification (Android, ChromeOS) |
 | [Observability](block-observability.md) | `/proc/diskstats`, `blktrace`, and BPF for block I/O |
 | [War Stories](war-stories.md) | Real block-layer incidents and their lessons |
