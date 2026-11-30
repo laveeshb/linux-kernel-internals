@@ -69,7 +69,7 @@ A device is either *bio-based* or *request-based* (see [below](#bio-based-and-re
 
 !!! info "Terms used on this page"
     - **bio**: the block layer's I/O descriptor; see [bio and request structures](bio-request.md).
-    - **clone**: a copy of a bio made by the core for one target, from `bio_alloc_clone()` ([dm.c:626][dm626]).
+    - **clone**: a copy of a bio made by the core, usually for one target (the clones of an empty flush in a bypass table have none), made with `bio_alloc_clone()`. The first clone of an I/O is allocated together with its `dm_io` ([dm.c:576][dm576]); later ones are allocated separately ([dm.c:626][dm626]).
     - **flush and FUA**: `REQ_PREFLUSH` is a "request for cache flush" ([blk_types.h:395][blk395]) and `REQ_FUA` is "forced unit access" ([blk_types.h:394][blk394]). `op_is_flush()` is true for either ([blk_types.h:469-472][blk469]).
     - **`REQ_NOWAIT` and read-ahead**: `REQ_NOWAIT` means "Don't wait if request will block" ([blk_types.h:398][blk398]); `REQ_RAHEAD` means "read ahead, can fail anytime" ([blk_types.h:396][blk396]).
     - **SRCU**: a read-side locking scheme whose readers may sleep; see [SRCU](../locking/srcu.md). The core uses it to find out when no thread is still using an old table.
@@ -148,7 +148,7 @@ The index keys are the last sector of each range. `dm_table_add_target()` stores
 
 A larger table adds levels above the leaf; `dm_table_find_target()` walks all `t->depth` levels, the leaf included ([dm-table.c:1573][dmt1573]).
 
-`dm_table_add_target()` rejects a range that has zero length ([dm-table.c:688-691][dmt688]) and a range that does not start where the previous one ended ([dm-table.c:738-741][dmt738]). A target type's feature flags add further rules:
+`dm_table_add_target()` rejects a range that has zero length ([dm-table.c:688-691][dmt688]) and a range that does not start where the previous one ended ([dm-table.c:738-741][dmt738]), and a first range that does not start at sector 0 ([dm-table.c:486-487][dmt486]). A target type's feature flags add further rules:
 
 | Feature | Meaning | Where enforced |
 |---|---|---|
@@ -351,10 +351,10 @@ flowchart TD
     W -- "discard" --> X["process_discard"]
     W -- "other bios" --> D{"block state"}
     D -- "mapped, not shared" --> R2["remap_and_issue() from the worker<br/>(thin_bio_map() already<br/>returned DM_MAPIO_SUBMITTED)"]
-    D -- "shared, write" --> S["break_sharing:<br/>allocate a block,<br/>copy unless whole-block write"]
+    D -- "shared, write with data" --> S["break_sharing:<br/>allocate a block,<br/>copy unless whole-block write"]
     D -- "shared, read" --> RR["remap to the shared block"]
     D -- "not mapped, read" --> Z["zero-fill, or read<br/>from the external origin"]
-    D -- "not mapped, write" --> P["allocate a data block"]
+    D -- "not mapped, write with data" --> P["allocate a data block"]
     P --> Q{"external<br/>origin?"}
     Q -- yes --> E["copy from the origin<br/>(not for a whole-block write;<br/>zeroed past the origin's end,<br/>if zeroing is on)"]
     Q -- no --> F["zero the block unless the<br/>write covers all of it<br/>or zeroing is off"]
@@ -389,7 +389,7 @@ sequenceDiagram
     W->>M: process_deferred_bios(): one commit()
     M-->>W: committed
     W->>C: REQ_PREFLUSH bios complete now
-    W->>D: other bios are submitted
+    W->>D: other bios, including this FUA write, are submitted
 ```
 
 The pool worker also commits when the transaction has changed and more than `COMMIT_PERIOD` (one second) has passed since the last commit ([dm-thin.c:2386-2387][thin2386], [dm-thin.c:33][thin33], [dm-thin.c:2109-2113][thin2109]). After a commit, a waiting bio that is a `REQ_PREFLUSH` is completed without being sent down, because "The data device was flushed as part of metadata commit"; the others are submitted ([dm-thin.c:2402-2410][thin2402]). A whole-block overwrite with the FUA flag (a flush with data reaches the target with `REQ_PREFLUSH` already cleared, because the core sends the flush first, [dm.c:986-992][dm986]) whose write was issued ahead of the mapping (when zeroing is on, or a copy from the shared block or the external origin is skipped) is already on the data device by then and, if the commit is needed, sits on a second list, `deferred_flush_completions`; after the commit it is completed with `bio_endio()`, not submitted ([dm-thin.c:987-989][thin987], [dm-thin.c:2399-2400][thin2399]).
@@ -509,13 +509,13 @@ flowchart TD
     G -- no --> O3["origin"]
 ```
 
-- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1715-1718][cache1715]), unless it is a duplicate writethrough bio for a block that has been demoted, which is ended ([dm-cache-target.c:1719-1725][cache1719]). In writeback mode, when the bio is for a discarded block or writes a whole block and the policy returns a promotion, a migration is started with the bio instead ([dm-cache-target.c:1690-1695][cache1690]).
+- **Miss:** the bio is remapped to the origin ([dm-cache-target.c:1715-1718][cache1715]), The code also ends a bio whose per-bio request number is not zero, with a comment calling it "a duplicate writethrough io" for a demoted block ([dm-cache-target.c:1716-1725][cache1719]); at v7.3 writethrough duplicates a write with `bio_alloc_clone()` and `bio_chain()` ([dm-cache-target.c:830-845][cache830]), and the target asks for two copies of a flush, which take `process_flush_bio()` instead ([dm-cache-target.c:2435][cache2435], [dm-cache-target.c:1868-1869][cache1868]). In writeback mode, when the bio is for a discarded block or writes a whole block and the policy returns a promotion, a migration is started with the bio instead ([dm-cache-target.c:1690-1695][cache1690]).
 - **Hit:** as in the table above ([dm-cache-target.c:1737-1750][cache1737]).
 - **FUA:** the bio is issued after the metadata commit ([dm-cache-target.c:1757-1765][cache1757]).
 
 ### The policy decides what moves
 
-The core does not decide what to cache. A policy plug-in is asked about each bio that reaches the lookup (bios past the last whole origin block, discards and flushes take other paths, [dm-cache-target.c:2676-2690][cache2676]), and it can queue *background work* of three kinds: promote, demote and writeback ([dm-cache-policy.h:21-24][pol21]). In passthrough mode the target tells the policy that migrations are not allowed ([dm-cache-target.c:2508-2509][cache2508]), and the `smq` policy then queues no promotions ([dm-cache-policy-smq.c:1254-1255][smq1254]). A worker asks the policy for background work, telling it whether the device is idle, and starts each item as a migration ([dm-cache-target.c:1915-1940][cache1915]).
+The core does not decide what to cache. A policy plug-in is asked about each bio that reaches the lookup (bios past the last whole origin block, discards and `REQ_PREFLUSH` bios take other paths, [dm-cache-target.c:2676-2690][cache2676]), and it can queue *background work* of three kinds: promote, demote and writeback ([dm-cache-policy.h:21-24][pol21]). In passthrough mode the target tells the policy that migrations are not allowed ([dm-cache-target.c:2508-2509][cache2508]), and the `smq` policy then queues no promotions ([dm-cache-policy-smq.c:1254-1255][smq1254]). A worker asks the policy for background work, telling it whether the device is idle, and starts each item as a migration ([dm-cache-target.c:1915-1940][cache1915]).
 
 ```mermaid
 flowchart TD
@@ -894,3 +894,8 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 [ioc1650]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-ioctl.c?h=v7.3#n1650
 [dm1097]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1097
 [dm1589]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n1589
+[cache830]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n830
+[cache2435]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n2435
+[cache1868]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-cache-target.c?h=v7.3#n1868
+[dmt486]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-table.c?h=v7.3#n486
+[dm576]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm.c?h=v7.3#n576
