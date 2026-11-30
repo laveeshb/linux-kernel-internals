@@ -572,7 +572,14 @@ timeline
 | 5.18 (2022-02-17) | `dm_submit_bio_remap()` lets a target that submits clones itself have them accounted when it submits them, if it sets `accounts_remapped_io` | [`0fbb4d93b38b`][c0fbb4d93b38b] |
 | 5.19 (2022-04-12) | Reworked bio splitting and I/O accounting | [`7dd76d1feec7`][c7dd76d1feec7] |
 
-The original list postings for the thin-provisioning (2011) and cache (2013) commits, and for the 2022 `dm_submit_bio_remap()` and bio-splitting patches, are not linked: those commits carry no `Link:` trailer.
+The commits for these four changes carry no `Link:` trailer, so each posting below was found in the dm-devel archive by subject and checked against the commit message. Where the commit message was revised after posting, the table says so. Dates are the archive's message dates.
+
+| Change | Posting on dm-devel | Relation to the commit |
+|---|---|---|
+| Thin provisioning and persistent data (3.2) | 2011-07-08, "[PATCH 0/3] initial release of dm thin provisioning target" ([cover][lore-thin0]), with the library as [2/3][lore-thin2] and the target as [3/3][lore-thin3] | Posted by Mike Snitzer; the body names Joe Thornber as the author; the commit message is a reworded form of the 3/3 text |
+| Cache target (3.9) | 2012-12-13, "[PATCH 8/8] [dm-cache] cache target" ([8/8][lore-cache8]) | The first posting of the code; its message has no description, the commit message adds one |
+| `dm_submit_bio_remap()` (5.18) | 2022-02-10, "[PATCH 10/14] dm: add dm_submit_bio_remap interface" ([v1][lore-remap1]); 2022-02-11, "[PATCH v2 11/14]" ([v2][lore-remap2]) | The commit message extends the v2 text (adds the `xchg` and `bio_endio` paragraphs) |
+| Bio splitting and I/O accounting (5.19) | 2022-04-17, "[dm-5.19 PATCH 16/21] dm: improve bio splitting and associated IO accounting" ([16/21][lore-split16]) | The body names Ming Lei as the author; the commit message matches the posting |
 
 ## Further reading
 
@@ -849,3 +856,10 @@ The original list postings for the thin-provisioning (2011) and cache (2013) com
 [ce5863d9ad754]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e5863d9ad754926e7d3f38b43ac8bd48ef73b097
 [ce6ee8c0b7675]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e6ee8c0b767540f59e20da3ced282601db8aa502
 [v73]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/?h=v7.3
+[lore-thin0]: https://lore.kernel.org/dm-devel/1310163592-29683-1-git-send-email-snitzer@redhat.com/
+[lore-thin2]: https://lore.kernel.org/dm-devel/1310163592-29683-3-git-send-email-snitzer@redhat.com/
+[lore-thin3]: https://lore.kernel.org/dm-devel/1310163592-29683-4-git-send-email-snitzer@redhat.com/
+[lore-cache8]: https://lore.kernel.org/dm-devel/1355429956-22785-9-git-send-email-ejt@redhat.com/
+[lore-remap1]: https://lore.kernel.org/dm-devel/20220210223832.99412-11-snitzer@redhat.com/
+[lore-remap2]: https://lore.kernel.org/dm-devel/20220211214057.40612-12-snitzer@redhat.com/
+[lore-split16]: https://lore.kernel.org/dm-devel/20220418022733.56168-17-snitzer@kernel.org/
