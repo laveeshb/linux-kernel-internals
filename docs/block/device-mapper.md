@@ -582,8 +582,8 @@ The commits for these four changes carry no `Link:` trailer, so each posting bel
 |---|---|---|
 | Thin provisioning and persistent data (3.2) | 2011-07-08, "[PATCH 0/3] initial release of dm thin provisioning target" ([cover][lore-thin0]), with the library as [2/3][lore-thin2] and the target as [3/3][lore-thin3] | Posted by Mike Snitzer; the body names Joe Thornber as the author; the commit message is a reworded form of the 3/3 text |
 | Cache target (3.9) | 2012-12-13, "[PATCH 8/8] [dm-cache] cache target" ([8/8][lore-cache8]) | The first posting of the code; its message has no description, the commit message adds one |
-| `dm_submit_bio_remap()` (5.18) | 2022-02-10, "[PATCH 10/14] dm: add dm_submit_bio_remap interface" ([v1][lore-remap1]); 2022-02-11, "[PATCH v2 11/14]" ([v2][lore-remap2]) | The commit message extends the v2 text (adds the `xchg` and `bio_endio` paragraphs) |
-| Bio splitting and I/O accounting (5.19) | April 2022, "[dm-5.19 PATCH 16/21] dm: improve bio splitting and associated IO accounting" ([16/21][lore-split16]) | The body names Ming Lei as the author; the commit message matches the posting |
+| `dm_submit_bio_remap()` (5.18) | 2022-02-10, "[PATCH 10/14] dm: add dm_submit_bio_remap interface" ([v1][lore-remap1]); 2022-02-11, "[PATCH v2 11/14]" ([v2][lore-remap2]) | The commit message extends the v2 text: the `xchg()` paragraph gains the explanation of the `__send_duplicate_bios()` race, a `bio_endio` paragraph is added, and the opening sentence now says "Where possible" |
+| Bio splitting and I/O accounting (5.19) | 2022-04-17, "[dm-5.19 PATCH 16/21] dm: improve bio splitting and associated IO accounting" ([16/21][lore-split16]) | The body names Ming Lei as the author; the commit message matches the posting |
 
 ## Further reading
 
