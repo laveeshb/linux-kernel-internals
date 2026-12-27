@@ -114,9 +114,9 @@ int ret = epoll_ctl(epfd, EPOLL_CTL_ADD, open("big_file", O_RDONLY), &ev);
 /* ret == -1, errno == EPERM */
 ```
 
-`epoll_ctl(EPOLL_CTL_ADD)` returns `EPERM` when the file has no poll method
+`epoll_ctl(EPOLL_CTL_ADD)` fails with `EPERM` when the file has no poll method
 ([`fs/eventpoll.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2651)). Common filesystems
-such as ext4, XFS and btrfs define none, so epoll cannot express "wake me when
+such as ext4, XFS and btrfs define none for regular files, so epoll cannot express "wake me when
 this disk read is done." The actual I/O happens synchronously in a `read()`
 call, which can block.
 
@@ -228,7 +228,7 @@ sqe->user_data = TAG_SEND;
 io_uring_submit(&ring);
 ```
 
-### File I/O without threads
+### File I/O without a separate thread pool
 
 ```c
 /* Regular file read — submitted through the ring, not O_NONBLOCK faking */
@@ -259,7 +259,7 @@ io_uring_submit(&ring);
 | Batched completion harvest | Yes (`epoll_wait` returns N) | Yes (drain CQ ring) |
 | Linked/chained operations | No | Yes (`IOSQE_IO_LINK`, `IOSQE_IO_HARDLINK`) |
 | Multishot (persistent) | Yes (level-triggered default) | Yes (`IORING_POLL_ADD_MULTI`, multishot accept/recv) |
-| Integrated timeouts | Partial (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
+| Integrated timeouts | No (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
 | Cancellation | No | Yes (`IORING_OP_ASYNC_CANCEL`) |
 | Fixed buffers / registered fds | No | Yes (`IORING_REGISTER_BUFFERS` / `IORING_REGISTER_FILES`) |
 | POSIX portability | Linux only | Linux only (5.1+) |
@@ -452,7 +452,7 @@ int main(void) {
     /* Submit multishot accept; re-submit it if a CQE arrives without
        IORING_CQE_F_MORE (see the accept branch below) */
     submit_accept(&ring, listen_fd);
-    io_uring_submit(&ring); /* one-time setup syscall */
+    io_uring_submit(&ring); /* initial submit */
 
     for (;;) {
         struct io_uring_cqe *cqe;
@@ -515,7 +515,7 @@ Key differences between the two versions:
   `accept4` and `epoll_ctl ADD` per client.
 - Neither example handles short writes: a `send` can accept fewer bytes than
   requested, and production code has to send the rest.
-- This example submits after every completion. A production loop would drain
+- This example submits separately for each completion that queues new work. A production loop would drain
   all ready CQEs (as Migration Step 1 does with `io_uring_for_each_cqe`) and
   submit once, so that one `io_uring_enter` covers many completions.
 

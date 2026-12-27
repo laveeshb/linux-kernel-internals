@@ -4,7 +4,7 @@
 
 ## The attack surface
 
-io_uring executes async operations from a kernel worker thread pool called **io-wq**. When an operation cannot complete inline, the kernel first tries to wait for readiness through its poll machinery, which works for files that support polling such as sockets. Otherwise it can queue the request to an io-wq thread (a file open is an example). Buffered reads on some filesystems have a further path that retries from task work. Which path a request takes depends on the opcode and the file. An io-wq thread runs with the credentials of the submitting task (or of the `personality` the SQE selects) — the same UID, GID, capabilities, and open file table — but it runs **outside the normal syscall path**. With `IORING_SETUP_SQPOLL` the submitting task is the SQPOLL thread, which uses the credentials of the process that created the ring.
+io_uring can execute operations from a kernel worker thread pool called **io-wq**. When an operation cannot complete inline, the kernel first tries to wait for readiness through its poll machinery, which works for files that support polling such as sockets. Otherwise it can queue the request to an io-wq thread (a file open is an example). Buffered reads on some filesystems have a further path that retries from task work. Which path a request takes depends on the opcode, the file and the SQE flags (`IOSQE_ASYNC` sends the request to io-wq without an inline attempt). An io-wq thread runs with the credentials of the submitting task (or of the `personality` the SQE selects) — the same UID, GID, capabilities, and open file table — but it runs **outside the normal syscall path**. With `IORING_SETUP_SQPOLL` the submitting task is the SQPOLL thread, which uses the credentials of the process that created the ring.
 
 This matters because every kernel security hook designed around the syscall boundary becomes irrelevant for io-wq execution:
 
@@ -80,7 +80,7 @@ Restriction types:
 
 What a restriction list restricts depends on the release. Up to Linux 6.19 a ring with any restriction registered rejects every registration opcode and every SQE opcode that the list does not allow. From 7.0 the two are tracked separately ([`io_parse_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n111)): registration opcodes are restricted only if the list has an `IORING_RESTRICTION_REGISTER_OP` entry and SQE opcodes only if it has an `IORING_RESTRICTION_SQE_OP` or SQE-flags entry. An empty list restricts both. A list should therefore contain both kinds of entry.
 
-In mainline, registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. Stable 5.10.162 and 5.15.83 and later already have the `io_uring/` directory. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c` from 6.0 through mainline 7.3 (`fs/io_uring.c` before) and in `io_uring/io_uring.h` from 7.4 (stable 7.3.9 and later too).
+In mainline, registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. Stable 5.10.162, 5.15.83, 5.18.18 and 5.19.2 and later releases of those branches already have the `io_uring/` directory. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c` from 6.0 through mainline 7.3 (`fs/io_uring.c` before) and in `io_uring/io_uring.h` from 7.4 (stable 7.3.9 and later too).
 
 ### Example: handing a restricted ring to an untrusted component
 
@@ -159,8 +159,9 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 
     /*
      * ring_fd is now enabled and locked: any SQE with an opcode other
-     * than READ or WRITE, or with disallowed flags, completes with
-     * -EACCES in its CQE, and any registration opcode other than
+     * than READ or WRITE, or with disallowed flags, is rejected (with
+     * -EACCES in its CQE once it passes basic validation), and any valid
+     * registration opcode other than
      * IORING_REGISTER_ENABLE_RINGS makes io_uring_register() fail
      * with -EACCES. Hand ring_fd to the untrusted
      * component, together with the params the kernel filled in
@@ -171,7 +172,7 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 }
 ```
 
-Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. An SQE with a valid opcode that the list does not allow, or with a flag that is disallowed or missing, completes with `-EACCES` in its CQE. A disallowed registration opcode fails the `io_uring_register()` call with `-EACCES`.
+Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. An SQE that passes the earlier validation (known opcode, known flags, flags the opcode supports) but uses an opcode the list does not allow, or a flag that is disallowed or missing, completes with `-EACCES` in its CQE. An SQE that fails that validation completes with `-EINVAL` or `-EOPNOTSUPP` instead. A disallowed registration opcode fails the `io_uring_register()` call with `-EACCES`.
 
 ## CVEs and kernel hardening
 
@@ -227,7 +228,7 @@ The `personality` field in an SQE allows operations to run under a pre-registere
 
 **Monitor with audit**
 
-`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written if an `always` audit rule matches (a rule on the io_uring filter list; for an operation that runs inside `io_uring_enter`, a syscall rule that matches that call; or a rule on a file the operation touches), or, when at least one audit rule is loaded, if another audit record such as an LSM denial is generated while the operation runs. A rule marked `never` suppresses the record. Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules for these syscalls and records surface unexpected ring creation and the operations that are recorded.
+`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written if an `always` audit rule matches (a rule on the io_uring filter list; for an operation that runs inside `io_uring_enter`, a syscall rule that matches that call; a rule on the task list, or a rule on a file the operation touches), or, when at least one audit rule is loaded, if another audit record such as an LSM denial is generated while the operation runs. A rule marked `never` suppresses the record. Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules for these syscalls and records surface unexpected ring creation and the operations that are recorded.
 
 ## Further reading
 
