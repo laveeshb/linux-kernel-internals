@@ -192,7 +192,7 @@ sqe->len = IORING_POLL_ADD_MULTI;  /* multishot: don't auto-cancel */
 ```
 
 With `IORING_POLL_ADD_MULTI`, a single submission keeps generating CQEs every
-time the fd becomes ready, without re-arming. In 7.3 the request is edge-triggered for later events (the level flag first appears in 6.0). At submission the kernel polls once, and a ready fd completes the request immediately ([`io_poll_add()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n909)):
+time the fd becomes ready, without re-arming. In 7.3 the request is edge-triggered for later events (the level flag first appears in 6.0). At submission the kernel polls once. If the fd is already ready, a one-shot poll completes immediately, while a multishot poll posts a CQE with `IORING_CQE_F_MORE` and stays armed ([`__io_arm_poll_handler()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n553), [`io_poll_add()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n901)):
 [`io_poll_parse_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n849) adds `EPOLLET` unless
 `IORING_POLL_ADD_LEVEL` is set, and `IORING_OP_POLL_ADD` rejects that flag with
 `-EINVAL` ([`io_poll_add_prep()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n892)).
@@ -584,7 +584,7 @@ io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
 On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN` and works only with registered files (`IOSQE_FIXED_FILE`) for requests that take a file ([5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n6122), [`IORING_FEAT_SQPOLL_NONFIXED`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.11#n263) in 5.11). In
 5.11 and [5.12](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.12#n7925) it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
 needs no special privileges. Stable branches that carry a later io_uring,
-such as 5.10 from 5.10.162 ([`788d0824269b`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=788d0824269bef539fe31a785b1517882eafed93)), follow the later behaviour.
+such as 5.10 from 5.10.162 ([`788d0824269b`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?id=788d0824269bef539fe31a785b1517882eafed93)), follow the later behaviour.
 
 ### Incremental migration strategy
 
