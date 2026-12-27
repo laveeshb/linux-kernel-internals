@@ -12,26 +12,26 @@ The Unix answer has evolved through several interfaces:
 
 | Interface | Introduced | Mechanism | Scalability limit |
 |-----------|-----------|-----------|-------------------|
-| `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap with the standard `fd_set` |
-| `poll(2)` | — | linear scan of `pollfd[]` | O(N) per call |
-| `epoll(7)` | Linux 2.5.44 | red-black tree + ready list | O(1) per event |
-| `io_uring` | Linux 5.1 | shared-memory rings | — |
+| `select(2)` | — | bitmaps ([`core_sys_select()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v7.3#n621)) | 1024 fd cap with the standard `fd_set` ([`__FD_SETSIZE`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/posix_types.h?h=v7.3#n23)) |
+| `poll(2)` | — | walks the `pollfd[]` array ([`do_poll()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v7.3#n883)) | visits all N entries on each call |
+| `epoll(7)` | [Linux 2.5.44](https://man7.org/linux/man-pages/man7/epoll.7.html) | red-black tree ([`rbr`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n320)) + ready list ([`rdllist`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n311)) | `epoll_wait` returns entries from the ready list ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2128)) |
+| `io_uring` | [Linux 5.1](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.1) (`fs/io_uring.c` is absent in 5.0) | shared-memory rings | — |
 
 `epoll` solved the scalability problem for **network sockets**: the kernel
 tracks interest in a red-black tree and pushes ready fds into a linked list
-that `epoll_wait` drains. Only *active* fds cost anything at wait time.
+that `epoll_wait` drains.
 
 The gaps that remained:
 
 - Files without a poll method cannot be added to an epoll instance, which
-  includes regular files on ext4, XFS and btrfs. `epoll_ctl(EPOLL_CTL_ADD)`
+  includes regular files on [ext4](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/ext4/file.c?h=v7.3#n1035), [XFS](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/xfs/xfs_file.c?h=v7.3#n2157) and [btrfs](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/btrfs/file.c?h=v7.3#n3819) (their `file_operations` have no `.poll` for regular files). `epoll_ctl(EPOLL_CTL_ADD)`
   returns -1 with `errno` set to `EPERM` for them, so reading such a file means
   a blocking `read()` or a thread pool.
 - Every operation still needs at least one syscall: `epoll_ctl` to register,
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
 - No way to batch submissions or results across heterogeneous operation types.
 - No kernel-side submission polling and no integrated timers. epoll has a
-  separate busy-poll mode (since Linux 4.12, when built with `CONFIG_NET_RX_BUSY_POLL`, with per-instance parameters through `EPIOCSPARAMS` since 6.9), and zero-copy send is a separate
+  separate busy-poll mode (since Linux [4.12](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v4.12#n408), when built with `CONFIG_NET_RX_BUSY_POLL`, with per-instance parameters through [`EPIOCSPARAMS`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/eventpoll.h?h=v6.9#n98) since 6.9), and zero-copy send is a separate
   mechanism (`MSG_ZEROCOPY`).
 
 `io_uring` adds a single unified submission/completion interface that covers
@@ -79,7 +79,7 @@ epoll instance (struct eventpoll)
        epoll_wait drains rdllist into the userspace events[] array.
 ```
 
-`epoll_wait` scans the ready list, not every registered fd, so its work
+`epoll_wait` copies events from the ready list ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2128)) and does not walk every registered fd, so its work
 grows with the number of ready fds and not with the number registered.
 
 ### Edge-triggered vs level-triggered
@@ -88,13 +88,11 @@ grows with the number of ready fds and not with the number registered.
   available.
 - **Edge-triggered (`EPOLLET`):** fires only on *state change* (new data
   arrival). Userspace must drain the fd completely with non-blocking reads.
-  Used to reduce spurious wakeups at the cost of more careful buffering.
 
 ### EPOLLONESHOT
 
 `EPOLLONESHOT` disables the fd after one event. Userspace must re-arm with
-`EPOLL_CTL_MOD` after processing. It keeps a second thread from being woken for the same fd while the first
-is still processing it.
+`EPOLL_CTL_MOD` after processing. The epoll(7) man page describes it as a way to keep several threads that wait on the same epoll instance from being woken for the same fd ([epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)).
 
 ```c
 ev.events = EPOLLIN | EPOLLONESHOT;
@@ -143,9 +141,9 @@ its mitigations.
 
 ### No integrated timers
 
-Timeouts require a separate `timerfd_create` + `EPOLL_CTL_ADD` or careful
-use of the `epoll_wait` timeout argument — neither integrates cleanly into
-an operation-level deadline model.
+Timeouts require a separate `timerfd_create` + `EPOLL_CTL_ADD` or the
+`epoll_wait` timeout argument, which is a per-call timeout and not a
+deadline on an individual operation.
 
 ### No cancellation
 
@@ -220,7 +218,8 @@ sqe->flags |= IOSQE_IO_LINK;
 sqe->user_data = TAG_CONNECT;
 
 /* SQE 1: send; runs only if the connect succeeded, and is
-   cancelled with -ECANCELED otherwise */
+   cancelled with -ECANCELED otherwise (see IOSQE_IO_LINK in
+   io_uring_enter(2)) */
 sqe = io_uring_get_sqe(&ring);
 io_uring_prep_send(sqe, sock_fd, request, request_len, 0);
 sqe->user_data = TAG_SEND;
@@ -251,8 +250,6 @@ io_uring_submit(&ring);
 | Network socket readiness | Yes | Yes (`IORING_OP_POLL_ADD`) |
 | Network socket I/O | Via `recv`/`send` after event | `IORING_OP_RECV` / `IORING_OP_SEND` |
 | Regular file I/O | Not on files without a poll method, such as ext4, XFS and btrfs (`epoll_ctl` fails with `EPERM`) | Yes (`IORING_OP_READ` / `IORING_OP_WRITE`) |
-| Pipes and FIFOs | Yes | Yes |
-| `eventfd` / `timerfd` | Yes | Yes (`IORING_OP_POLL_ADD`) |
 | Zero-copy send | Separate mechanism (`MSG_ZEROCOPY`) | Yes (`IORING_OP_SEND_ZC`, kernel ≥ 6.0) |
 | Kernel-side submission polling | No (busy-poll mode is separate) | Yes (`IORING_SETUP_SQPOLL`) |
 | Batched submission | No (one fd per `epoll_ctl`) | Yes (fill ring, one submit) |
@@ -262,10 +259,7 @@ io_uring_submit(&ring);
 | Integrated timeouts | No (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
 | Cancellation | No | Yes (`IORING_OP_ASYNC_CANCEL`) |
 | Fixed buffers / registered fds | No | Yes (`IORING_REGISTER_BUFFERS` / `IORING_REGISTER_FILES`) |
-| POSIX portability | Linux only | Linux only (5.1+) |
-| BSD / macOS equivalent | `kqueue` | No equivalent |
-| Minimum kernel version | 2.5.44 | 5.1 |
-| Userspace library | None needed | `liburing` |
+| Minimum kernel version | 2.5.44 ([man page](https://man7.org/linux/man-pages/man7/epoll.7.html)) | 5.1 |
 
 ---
 
@@ -584,9 +578,9 @@ io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
 ```
 
 On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN` and works only with registered files (`IOSQE_FIXED_FILE`). In
-5.11 and 5.12 it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
+5.11 and [5.12](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.12#n7925) it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
 needs no special privileges. Stable branches that carry a later io_uring,
-such as 5.10 from 5.10.162, follow the later behaviour.
+such as 5.10 from 5.10.162 ([`788d0824269b`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=788d0824269bef539fe31a785b1517882eafed93)), follow the later behaviour.
 
 ### Incremental migration strategy
 
@@ -610,11 +604,7 @@ Phase 3: remove epoll entirely
 
 ## When to keep epoll
 
-**Portability is required.** epoll is Linux-only, but it has been around since
-2.5.44. If the codebase must also compile on FreeBSD, macOS, or OpenBSD —
-where `kqueue` is the equivalent — an abstraction layer (libevent or libuv, for example)
-that speaks epoll on Linux and kqueue elsewhere keeps one code path, while
-io_uring is Linux-only.
+**Portability is required.** epoll and io_uring are both Linux interfaces. A codebase that must also run on other operating systems needs an abstraction layer over the native event interface on each system.
 
 **Kernel version constraints.** Mainline releases that added io_uring features:
 
@@ -646,8 +636,7 @@ that later releases added, so the deployment target's kernel decides which
 opcodes are available.
 
 **Small, simple event loops.** A single-threaded daemon watching 10 sockets
-with a few thousand requests per second has little to batch, so io_uring's
-batching adds complexity for little gain.
+with a few thousand requests per second has few requests to batch.
 
 **`eventfd` / `signalfd` / `timerfd` heavy usage.** These are all valid epoll
 targets. While io_uring can `POLL_ADD` on them, the existing epoll integration
@@ -660,7 +649,7 @@ activity happens inside `io_uring_enter` or in kernel threads, so tooling needs
 to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
-deeply embedded in a production system (Nginx, HAProxy, Redis), migration and
+deeply embedded in a production system, migration and
 re-testing have a cost that has to be set against the gains.
 
 ---
@@ -679,20 +668,19 @@ submit/complete loop spreads each syscall across the events handled with it.
 **Mixed file + network I/O.** Databases, object stores, and proxies that
 read files and serve network clients in the same loop have both kinds of work. With epoll,
 file I/O requires a thread pool (because regular files on common filesystems cannot be added to
-epoll) or Linux AIO (`libaio`), which has its own submission and completion calls
+epoll) or Linux AIO ([`io_submit`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/aio.c?h=v7.3#n2135) and [`io_getevents`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/aio.c?h=v7.3#n2304)), which has its own submission and completion calls
 to fit around the event loop. io_uring handles both with
 identical SQE/CQE semantics.
 
-**Replacing Linux AIO for databases.** `libaio` submits with `io_submit` and
+**Replacing Linux AIO for databases.** Linux AIO submits with `io_submit` and
 collects results with `io_getevents`. io_uring covers file I/O through the same
 SQE/CQE interface it uses for sockets and other operations.
 
-**Latency-critical paths.** With SQPOLL and registered fds/buffers, the data
-path can be entirely in shared memory — no syscall crossing on the hot path
-while the SQPOLL thread is awake.
+**Latency-critical paths.** With SQPOLL, submission needs no syscall while the
+SQPOLL thread is awake.
 
 **Zero-copy send for large payloads.** `IORING_OP_SEND_ZC` avoids the
-userspace→kernel buffer copy on `send`, though the kernel can fall back to copying. It suits large payloads such as HTTP
+userspace→kernel buffer copy on `send`, though the kernel can fall back to copying ([`IORING_NOTIF_USAGE_ZC_COPIED`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.2#n313)). It suits large payloads such as HTTP
 response bodies and streaming media, where that copy is a larger share of the
 work.
 
@@ -747,8 +735,7 @@ io_uring_cqe_seen(&ring, cqe);
 ```
 
 `IORING_CQE_F_MORE` being set means the multishot poll is still armed in the
-kernel. When it is absent (cancelled, error, `IORING_OP_POLL_REMOVE`, or a
-completion that could not be posted), the fd is no longer watched.
+kernel. When it is absent, the request has ended and the fd is no longer watched ([`IORING_CQE_F_MORE`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v7.3#n371)).
 
 ### Cancelling a multishot poll
 
@@ -778,9 +765,8 @@ POLLPRI     — urgent / out-of-band data       (EPOLLPRI equivalent)
   SQE/CQE structs, submission and completion flows
 - [io_uring Operations and Advanced Features](io-uring-ops.md) — Full op list,
   SQPOLL, fixed buffers, registered files
-- `liburing` source — `src/` contains `io_uring_prep_*` helpers that map
-  directly to the SQE fields described above
+- [`liburing.h`](https://github.com/axboe/liburing/blob/liburing-2.5/src/include/liburing.h) — the `io_uring_prep_*` helpers that fill the SQE fields described above
 - `io_uring/poll.c` in the kernel tree — implementation of `IORING_OP_POLL_ADD`
   and multishot logic
-- Jens Axboe's io_uring notes — `kernel.dk/io_uring.pdf` (original design doc)
+- [io_uring design document](https://kernel.dk/io_uring.pdf) (kernel.dk)
 - `man 7 epoll`, `man 2 epoll_ctl`, `man 2 epoll_wait` — epoll reference
