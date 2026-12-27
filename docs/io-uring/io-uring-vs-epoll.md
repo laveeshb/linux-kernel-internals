@@ -583,7 +583,7 @@ io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
    (IORING_SQ_NEED_WAKEUP) */
 ```
 
-On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN`. In
+On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN` and works only with registered files (`IOSQE_FIXED_FILE`). In
 5.11 and 5.12 it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
 needs no special privileges. Stable branches that carry a later io_uring,
 such as 5.10 from 5.10.162, follow the later behaviour.
