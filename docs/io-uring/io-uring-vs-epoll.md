@@ -32,7 +32,7 @@ The gaps that remained:
 - No way to batch submissions or results across heterogeneous operation types.
 - No kernel-side submission polling and no integrated timers. epoll has a
   separate busy-poll mode (since Linux [4.12](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v4.12#n408), when built with `CONFIG_NET_RX_BUSY_POLL`, with per-instance parameters through [`EPIOCSPARAMS`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/eventpoll.h?h=v6.9#n98) since 6.9), and zero-copy send is a separate
-  mechanism (`MSG_ZEROCOPY`).
+  mechanism ([`MSG_ZEROCOPY`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp.c?h=v7.3#n1140)).
 
 `io_uring` adds a single unified submission/completion interface that covers
 network I/O, file I/O, timers, and cancellation. Under SQPOLL, userspace
@@ -71,11 +71,11 @@ for (int i = 0; i < n; i++) {
 epoll instance (struct eventpoll)
   ├─ rbr: red-black tree
   │    Each node is a struct epitem (one per registered fd)
-  │    epoll_ctl ADD/MOD/DEL = O(log N) tree operation
+  │    epoll_ctl ADD inserts into the tree (ep_rbtree_insert)
   │
   └─ rdllist: doubly-linked ready list
-       When a socket becomes readable, the VFS wq callback fires,
-       puts the epitem on rdllist.
+       When a registered file becomes ready, its wait-queue callback
+       (ep_poll_callback) puts the epitem on rdllist.
        epoll_wait drains rdllist into the userspace events[] array.
 ```
 
@@ -84,7 +84,7 @@ grows with the number of ready fds and not with the number registered.
 
 ### Edge-triggered vs level-triggered
 
-- **Level-triggered (default):** `epoll_wait` returns an fd as long as data is
+- **Level-triggered (default, [epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)):** `epoll_wait` returns an fd as long as data is
   available.
 - **Edge-triggered (`EPOLLET`):** fires only on *state change* (new data
   arrival). Userspace must drain the fd completely with non-blocking reads.
@@ -92,7 +92,7 @@ grows with the number of ready fds and not with the number registered.
 ### EPOLLONESHOT
 
 `EPOLLONESHOT` disables the fd after one event. Userspace must re-arm with
-`EPOLL_CTL_MOD` after processing. The epoll(7) man page describes it as a way to keep several threads that wait on the same epoll instance from being woken for the same fd ([epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)).
+`EPOLL_CTL_MOD` after processing. The epoll(7) man page gives the reason: with edge-triggered epoll, multiple events can be generated for multiple chunks of data, and `EPOLLONESHOT` disables the descriptor after the first event until it is re-armed ([epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)).
 
 ```c
 ev.events = EPOLLIN | EPOLLONESHOT;
@@ -148,7 +148,7 @@ deadline on an individual operation.
 ### No cancellation
 
 There is no operation that cancels an individual `epoll_wait` call: it returns
-when an event arrives, the timeout expires or a signal interrupts it.
+when an event arrives, the timeout expires or a signal interrupts it ([epoll_wait(2)](https://man7.org/linux/man-pages/man2/epoll_wait.2.html)).
 
 ---
 
@@ -192,7 +192,7 @@ sqe->len = IORING_POLL_ADD_MULTI;  /* multishot: don't auto-cancel */
 ```
 
 With `IORING_POLL_ADD_MULTI`, a single submission keeps generating CQEs every
-time the fd becomes ready, without re-arming. In 7.3 the request is edge-triggered (the level flag first appears in 6.0):
+time the fd becomes ready, without re-arming. In 7.3 the request is edge-triggered for later events (the level flag first appears in 6.0). At submission the kernel polls once, and a ready fd completes the request immediately ([`io_poll_add()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n909)):
 [`io_poll_parse_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n849) adds `EPOLLET` unless
 `IORING_POLL_ADD_LEVEL` is set, and `IORING_OP_POLL_ADD` rejects that flag with
 `-EINVAL` ([`io_poll_add_prep()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n892)).
@@ -255,7 +255,7 @@ io_uring_submit(&ring);
 | Batched submission | No (one fd per `epoll_ctl`) | Yes (fill ring, one submit) |
 | Batched completion harvest | Yes (`epoll_wait` returns N) | Yes (drain CQ ring) |
 | Linked/chained operations | No | Yes (`IOSQE_IO_LINK`, `IOSQE_IO_HARDLINK`) |
-| Multishot (persistent) | Yes (level-triggered default) | Yes (`IORING_POLL_ADD_MULTI`, multishot accept/recv) |
+| Multishot (persistent) | Yes (a registration persists unless `EPOLLONESHOT` is set) | Yes (`IORING_POLL_ADD_MULTI`, multishot accept/recv) |
 | Integrated timeouts | No (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
 | Cancellation | No | Yes (`IORING_OP_ASYNC_CANCEL`) |
 | Fixed buffers / registered fds | No | Yes (`IORING_REGISTER_BUFFERS` / `IORING_REGISTER_FILES`) |
@@ -508,7 +508,9 @@ Key differences between the two versions:
   while `IORING_CQE_F_MORE` is set; the epoll code calls
   `accept4` and `epoll_ctl ADD` per client.
 - Neither example handles short writes: a `send` can accept fewer bytes than
-  requested, and production code has to send the rest.
+  requested, and production code has to send the rest. The epoll example also
+  ignores the result of `send`, which fails with `EAGAIN` when the socket
+  buffer is full.
 - This example submits separately for each completion that queues new work. A production loop would drain
   all ready CQEs (as Migration Step 1 does with `io_uring_for_each_cqe`) and
   submit once, so that one `io_uring_enter` covers many completions.
@@ -547,6 +549,8 @@ epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
 io_uring_prep_poll_add(sqe, fd, POLLIN);
 sqe->user_data = (uintptr_t)conn;
+/* one-shot: submit again after each CQE to keep watching the fd
+   (or use io_uring_prep_poll_multishot()) */
 /* batch with other SQEs; call io_uring_submit once */
 ```
 
@@ -577,7 +581,7 @@ io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
    (IORING_SQ_NEED_WAKEUP) */
 ```
 
-On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN` and works only with registered files (`IOSQE_FIXED_FILE`). In
+On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN` and works only with registered files (`IOSQE_FIXED_FILE`) for requests that take a file ([5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n6122), [`IORING_FEAT_SQPOLL_NONFIXED`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.11#n263) in 5.11). In
 5.11 and [5.12](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.12#n7925) it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
 needs no special privileges. Stable branches that carry a later io_uring,
 such as 5.10 from 5.10.162 ([`788d0824269b`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=788d0824269bef539fe31a785b1517882eafed93)), follow the later behaviour.
@@ -636,12 +640,11 @@ that later releases added, so the deployment target's kernel decides which
 opcodes are available.
 
 **Small, simple event loops.** A single-threaded daemon watching 10 sockets
-with a few thousand requests per second has few requests to batch.
+has little to batch per `io_uring_enter` call.
 
 **`eventfd` / `signalfd` / `timerfd` heavy usage.** These are all valid epoll
-targets. While io_uring can `POLL_ADD` on them, the existing epoll integration
-already covers them, so a workload dominated by these fds gets little from
-moving the rest.
+targets ([eventfd](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventfd.c?h=v7.3#n307), [signalfd](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/signalfd.c?h=v7.3#n246), [timerfd](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/timerfd.c?h=v7.3#n417) all define `.poll`). While io_uring can `POLL_ADD` on them, the existing epoll integration
+already covers them.
 
 **Audit and debugging tools.** Profiling and tracing keyed on
 `epoll_wait` calls does not see io_uring's operations one by one: most of its
@@ -649,8 +652,7 @@ activity happens inside `io_uring_enter` or in kernel threads, so tooling needs
 to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
-deeply embedded in a production system, migration and
-re-testing have a cost that has to be set against the gains.
+deeply embedded in a production system, migration means re-testing the event loop.
 
 ---
 
@@ -680,9 +682,7 @@ SQE/CQE interface it uses for sockets and other operations.
 SQPOLL thread is awake.
 
 **Zero-copy send for large payloads.** `IORING_OP_SEND_ZC` avoids the
-userspace→kernel buffer copy on `send`, though the kernel can fall back to copying ([`IORING_NOTIF_USAGE_ZC_COPIED`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.2#n313)). It suits large payloads such as HTTP
-response bodies and streaming media, where that copy is a larger share of the
-work.
+userspace→kernel buffer copy on `send`, though the kernel can fall back to copying ([`IORING_NOTIF_USAGE_ZC_COPIED`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.2#n313)).
 
 **Wanting to simplify the I/O threading model.** epoll-based servers may
 have a dedicated thread pool for blocking file I/O alongside the event loop
@@ -735,7 +735,7 @@ io_uring_cqe_seen(&ring, cqe);
 ```
 
 `IORING_CQE_F_MORE` being set means the multishot poll is still armed in the
-kernel. When it is absent, the request has ended and the fd is no longer watched ([`IORING_CQE_F_MORE`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v7.3#n371)).
+kernel. When it is absent, the request has ended and the fd is no longer watched ([`IORING_POLL_ADD_MULTI` comment](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v7.3#n371)).
 
 ### Cancelling a multishot poll
 
@@ -743,7 +743,9 @@ kernel. When it is absent, the request has ended and the fd is no longer watched
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
 io_uring_prep_poll_remove(sqe, (uintptr_t)conn);  /* matches user_data */
 io_uring_submit(&ring);
-/* A CQE with res == 0 confirms cancellation */
+/* The remove request completes with 0 when it found the poll, and the
+   cancelled poll completes with -ECANCELED ([io_poll_remove()] in
+   io_uring/poll.c) */
 ```
 
 ### poll mask reference
