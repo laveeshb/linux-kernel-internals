@@ -4,20 +4,20 @@
 
 ## The attack surface
 
-io_uring executes async operations from a kernel worker thread pool called **io-wq**. When an operation cannot complete inline, the kernel first tries to wait for readiness through its poll machinery, which works for files that support polling such as sockets. Otherwise (a blocking read, a file open) it queues the request to an io-wq thread. That thread runs with the credentials of the submitting task — the same UID, GID, capabilities, and open file table — but it runs **outside the normal syscall path**.
+io_uring executes async operations from a kernel worker thread pool called **io-wq**. When an operation cannot complete inline, the kernel first tries to wait for readiness through its poll machinery, which works for files that support polling such as sockets. Otherwise it can queue the request to an io-wq thread (a file open is an example). Buffered reads on some filesystems have a further path that retries from task work. Which path a request takes depends on the opcode and the file. That thread runs with the credentials of the submitting task — the same UID, GID, capabilities, and open file table — but it runs **outside the normal syscall path**.
 
 This matters because every kernel security hook designed around the syscall boundary becomes irrelevant for io-wq execution:
 
 - **seccomp filters** are evaluated at syscall entry; io-wq threads perform equivalent operations without making a syscall from userspace
 - **ptrace**-based sandboxes observe system calls; io-wq work is invisible to them
-- **audit rules** keyed on syscall numbers do not see individual io_uring operations (see the audit section below for the io_uring-specific record)
+- **audit rules** on a syscall such as `openat` do not match an `IORING_OP_OPENAT` operation (see the audit section below for the io_uring-specific record)
 - the **personality** field in an SQE allows submitting operations under a *different registered credential*, which is a legitimate feature but widens the attack surface considerably
 
-The io-wq path through `io_uring/io-wq.c` and the core submission machinery in `io_uring/io_uring.c` form a large, complex state machine. That state machine has been the site of CVEs, two of which are described below.
+The io-wq path through `io_uring/io-wq.c` and the core submission machinery in `io_uring/io_uring.c` form a large, complex state machine. io_uring has been the site of CVEs, two of which are described below.
 
 The gap goes deeper than the io-wq thread pool. seccomp's BPF program runs from a hook in the syscall entry path, before the syscall's number and arguments are dispatched. On architectures that use the generic entry code (x86 among them) that is `__secure_computing()` in [`kernel/entry/common.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/entry/common.c?h=v6.12#n52) in 6.12 and `__seccomp_permit_syscall()` in [`include/linux/entry-common.h`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/entry-common.h?h=v7.3#n98) in 7.3; the call site has moved between releases. Other architectures call it from their own entry or ptrace code. Work that io-wq performs never passes through that path, so there is no check for it to bypass.
 
-The submission model has the same property, independent of io-wq: `io_uring_enter` lets userspace batch many future operations as binary SQEs in a shared-memory ring, and the kernel consumes them asynchronously. A filter or monitor built around the syscall boundary (seccomp, ptrace) sees one `io_uring_enter` call for however many operations were batched, with no equivalent point to intercept each operation.
+The submission model has the same property, independent of io-wq: `io_uring_enter` lets userspace batch many future operations as binary SQEs in a shared-memory ring, and the kernel consumes them inside that call or, with `IORING_SETUP_SQPOLL`, from a kernel thread. A filter or monitor built around the syscall boundary (seccomp, ptrace) sees one `io_uring_enter` call for however many operations were batched, with no equivalent point to intercept each operation.
 
 LSM hooks work at the point of object access (for example `security_file_open()`, called from [`do_dentry_open()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/open.c?h=v7.3#n973) when a file is opened), so they are not tied to the syscall entry path. The io_uring hooks added in Linux 5.16 ([`cdc1404a4046`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=cdc1404a40461faba23c5a5ad40adcc7eecc1580)) cover what those object hooks did not: the commit message describes io_uring's ability to let a request run with credentials other than the submitter's as "a challenge to LSMs". SELinux has `override_creds` and `sqpoll` permissions for that purpose, and later releases added `cmd` and `allowed` (`allowed` in 6.15).
 
@@ -45,7 +45,7 @@ Without `IORING_SETUP_SQPOLL` (the default), there is no dedicated polling threa
 
 `IORING_SETUP_SINGLE_ISSUER` (Linux 6.0) restricts submission to one task, the one that created the ring or, for a ring created with `IORING_SETUP_R_DISABLED`, the one that enables it (for rings without `IORING_SETUP_SQPOLL`). It does not change what a seccomp filter sees.
 
-The practical consequence: **seccomp alone is not a sufficient sandbox for processes that have access to an io_uring file descriptor**. Google limits io_uring in Android and ChromeOS, and gVisor ships it disabled (see below).
+The practical consequence: **seccomp alone is not a sufficient sandbox for processes that have access to an io_uring file descriptor**. Google reported limiting io_uring in Android and ChromeOS in 2023 (see below), and gVisor ships it disabled (see below).
 
 ## Controls added over time
 
@@ -67,7 +67,7 @@ The sysctls are checked in `io_uring_setup()` ([`io_uring_allowed()`](https://gi
 
 ## `IORING_REGISTER_RESTRICTIONS`
 
-A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN`. The restrictions are copied into rings the task creates afterwards, and registering restrictions on such a ring then fails with `-EBUSY`, as the "single registration" rule above applies to the copy.
+A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN`. The restrictions are copied into rings the task creates afterwards, and registering restrictions on such a ring then fails: with `-EBUSY` on a disabled ring, where the copy counts as the single registration, and with `-EACCES` if the copied list does not allow the registration opcode (from 7.3 that check also applies to a disabled ring). A task list that restricts registration therefore has to allow `IORING_REGISTER_ENABLE_RINGS` for the task to enable rings it creates disabled.
 
 Restriction types:
 
@@ -78,9 +78,9 @@ Restriction types:
 | `IORING_RESTRICTION_SQE_FLAGS_ALLOWED` | Mask of SQE flags userspace is allowed to set |
 | `IORING_RESTRICTION_SQE_FLAGS_REQUIRED` | Mask of SQE flags that must be set on every SQE |
 
-What a restriction list restricts depends on the release. Up to Linux 6.19 a ring with any restriction registered rejects every registration opcode and every SQE opcode that the list does not allow. From 7.0 the two are tracked separately ([`io_parse_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n111)): registration opcodes are restricted only if the list has an `IORING_RESTRICTION_REGISTER_OP` entry (or is empty), and SQE opcodes only if it has an `IORING_RESTRICTION_SQE_OP` or SQE-flags entry. A list should therefore contain both kinds of entry.
+What a restriction list restricts depends on the release. Up to Linux 6.19 a ring with any restriction registered rejects every registration opcode and every SQE opcode that the list does not allow. From 7.0 the two are tracked separately ([`io_parse_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n111)): registration opcodes are restricted only if the list has an `IORING_RESTRICTION_REGISTER_OP` entry and SQE opcodes only if it has an `IORING_RESTRICTION_SQE_OP` or SQE-flags entry. An empty list restricts both. A list should therefore contain both kinds of entry.
 
-Registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c`.
+Registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c` through 7.3 and in `io_uring/io_uring.h` in 7.4.
 
 ### Example: handing a restricted ring to an untrusted component
 
@@ -184,10 +184,12 @@ The two bugs fail differently: CVE-2022-29582 is a race between concurrent timeo
 
 ## Android, ChromeOS, and gVisor
 
-Google's June 2023 post on kCTF ([Learnings from kCTF VRP's 42 Linux kernel exploits submissions](https://security.googleblog.com/2023/06/learnings-from-kctf-vrps-42-linux.html)) reports that "60% of the submissions exploited the io_uring component of the Linux kernel" in the preceding year. It describes io_uring as "still affected by severe vulnerabilities" and as providing "strong exploitation primitives", and says that for these reasons Google currently considers it "safe only for use by trusted components". The post's "Limiting io_uring" list gives what Google did:
+Google's June 2023 post on kCTF ([Learnings from kCTF VRP's 42 Linux kernel exploits submissions](https://security.googleblog.com/2023/06/learnings-from-kctf-vrps-42-linux.html)) reports that "60% of the submissions exploited the io_uring component of the Linux kernel" in the preceding year. It describes io_uring as "still affected by severe vulnerabilities" and as providing "strong exploitation primitives", and says that for these reasons Google currently considers it "safe only for use by trusted components". The post's "Limiting io_uring" list includes:
 
 - **ChromeOS:** "We disabled io_uring (while we explore new ways to sandbox it)."
 - **Android:** "Our seccomp-bpf filter ensures that io_uring is unreachable to apps. Future Android releases will use SELinux to limit io_uring access to a select few system processes." AOSP's sepolicy grants io_uring access to some system domains, for example [`fastbootd`](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/fastbootd.te) and [`snapuserd`](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/snapuserd.te) (as of December 2026).
+- **GKE AutoPilot:** "We are investigating disabling io_uring by default."
+- **Production Google servers:** "It is disabled on production Google servers."
 
 **gVisor** ships io_uring disabled. `io_uring_setup` and `io_uring_enter` return `ENOSYS` unless the sentry runs with the `--iouring` flag ([`runsc/config/flags.go`](https://github.com/google/gvisor/blob/master/runsc/config/flags.go)), which is described as "TEST ONLY; Enables io_uring syscalls in the sentry. Support is experimental and very limited." With the flag set, the sentry handles only `IORING_OP_NOP` and `IORING_OP_READV` and accepts no setup flags. `io_uring_register` always returns `ENOSYS` ([`linux64.go`](https://github.com/google/gvisor/blob/master/pkg/sentry/syscalls/linux/linux64.go)). This describes gVisor's `master` branch in December 2026.
 
@@ -224,7 +226,7 @@ The `personality` field in an SQE allows operations to run under a pre-registere
 
 **Monitor with audit**
 
-`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written only if an audit rule selects the operation. Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules on these record types surface unexpected ring creation and the operations that are recorded.
+`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written only if an audit rule matches (a rule on the io_uring filter list, or for operations that run inside `io_uring_enter`, a syscall rule that matches that call). Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules for these records surface unexpected ring creation and the operations that are recorded.
 
 ## Further reading
 

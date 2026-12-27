@@ -23,8 +23,9 @@ that `epoll_wait` drains. Only *active* fds cost anything at wait time.
 
 The gaps that remained:
 
-- Regular files cannot be added to an epoll instance. `epoll_ctl(EPOLL_CTL_ADD)`
-  fails with `EPERM` for a file without a poll method, so reading a file means
+- Files without a poll method cannot be added to an epoll instance, which
+  includes regular files on ext4, XFS and btrfs. `epoll_ctl(EPOLL_CTL_ADD)`
+  fails with `EPERM` for them, so reading such a file means
   a blocking `read()` or a thread pool.
 - Every operation still needs at least one syscall: `epoll_ctl` to register,
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
@@ -107,21 +108,21 @@ epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &ev);  /* re-arm after handling */
 ### Regular files
 
 ```c
-/* Fails: a regular file cannot be added to an epoll instance */
+/* Fails on ext4, XFS and btrfs: no poll method */
 ev.events = EPOLLIN;
 int ret = epoll_ctl(epfd, EPOLL_CTL_ADD, open("big_file", O_RDONLY), &ev);
 /* ret == -1, errno == EPERM */
 ```
 
 `epoll_ctl(EPOLL_CTL_ADD)` returns `EPERM` when the file has no poll method
-([`fs/eventpoll.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2650)). Common filesystems
+([`fs/eventpoll.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2651)). Common filesystems
 such as ext4, XFS and btrfs define none, so epoll cannot express "wake me when
 this disk read is done." The actual I/O happens synchronously in a `read()`
 call, which can block.
 
 ### Syscall cost per batch
 
-Every I/O round-trip involves these calls:
+An unbatched request can involve these calls:
 
 ```
 epoll_wait()          — syscall 1: block/wait
@@ -235,9 +236,10 @@ sqe = io_uring_get_sqe(&ring);
 io_uring_prep_read(sqe, file_fd, buf, 4096, offset);
 sqe->user_data = TAG_FILE_READ;
 io_uring_submit(&ring);
-/* A regular file cannot be added to epoll (epoll_ctl fails with EPERM),
-   so a plain read() here would block the calling thread. io_uring
-   performs the read asynchronously. */
+/* A file on ext4, XFS or btrfs cannot be added to epoll (epoll_ctl fails
+   with EPERM), so a plain read() here can block the calling thread.
+   io_uring completes the read inline if the data is cached and otherwise
+   without blocking the submitter. */
 ```
 
 ---
@@ -514,12 +516,12 @@ Key differences between the two versions:
 - The io_uring version never calls `epoll_ctl`, `recv`, or `send` directly —
   those are expressed as SQEs.
 - `multishot_accept` fires a CQE for every new connection without re-arming
-  while `IORING_CQE_F_MORE` is set; the equivalent epoll code must call
-  `accept4` in a loop plus `epoll_ctl ADD` per client.
+  while `IORING_CQE_F_MORE` is set; the epoll code calls
+  `accept4` and `epoll_ctl ADD` per client.
 - Neither example handles short writes: a `send` can accept fewer bytes than
   requested, and production code has to send the rest.
 - At high throughput, multiple CQEs can be drained in one `io_uring_wait_cqe`
-  loop before the next submit, amortising the submit syscall across many
+  loop before the next submit, amortizing the submit syscall across many
   completions.
 
 ---
@@ -582,7 +584,7 @@ struct io_uring_params params = {
 };
 io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
 /* io_uring_submit() is still needed to publish new SQEs; with SQPOLL
-   it enters the kernel only when the SQPOLL thread needs waking
+   it normally enters the kernel only to wake the SQPOLL thread
    (IORING_SQ_NEED_WAKEUP) */
 ```
 
@@ -644,8 +646,8 @@ SQPOLL needed `CAP_SYS_ADMIN` in
 [5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n7786) and `CAP_SYS_ADMIN` or `CAP_SYS_NICE` in
 [5.11](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.11#n8173).
 
-Kernels older than 5.1 have no io_uring. The list above shows which features
-each later release added, so the deployment target's kernel decides which
+Kernels older than 5.1 have no io_uring. The list above shows some of the features
+that later releases added, so the deployment target's kernel decides which
 opcodes are available.
 
 **Small, simple event loops.** A single-threaded daemon watching 10 sockets
@@ -682,7 +684,7 @@ loop spreads that cost across the events handled per syscall.
 
 **Mixed file + network I/O.** Databases, object stores, and proxies that
 read files and serve network clients in the same loop benefit most. With epoll,
-file I/O requires a thread pool (because regular files cannot be added to
+file I/O requires a thread pool (because regular files on common filesystems cannot be added to
 epoll) or Linux AIO (`libaio`), which has its own submission and completion calls
 to fit around the event loop. io_uring handles both with
 identical SQE/CQE semantics.
