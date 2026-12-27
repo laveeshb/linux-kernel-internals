@@ -5,8 +5,8 @@
 ## The problem both solve
 
 Modern servers need to wait on many file descriptors at once without spinning
-or blocking. The naive approach — one thread per connection — collapses under
-load because of context-switch overhead and memory (each thread needs a stack).
+or blocking. The naive approach — one thread per connection — costs a
+stack and a context switch per connection.
 
 The Unix answer has evolved through several interfaces:
 
@@ -15,7 +15,7 @@ The Unix answer has evolved through several interfaces:
 | `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap |
 | `poll(2)` | — | linear scan of `pollfd[]` | O(N) per call |
 | `epoll(7)` | Linux 2.5.44 | red-black tree + ready list | O(1) per event |
-| `io_uring` | Linux 5.1 | shared-memory rings | no syscall to submit while the SQPOLL thread is awake |
+| `io_uring` | Linux 5.1 | shared-memory rings | completions are posted to a CQ ring |
 
 `epoll` solved the scalability problem for **network sockets**: the kernel
 tracks interest in a red-black tree and pushes ready fds into a linked list
@@ -31,7 +31,7 @@ The gaps that remained:
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
 - No way to batch submissions or results across heterogeneous operation types.
 - No kernel-side submission polling and no integrated timers. epoll has a
-  separate busy-poll mode (`EPIOCSPARAMS`), and zero-copy send is a separate
+  separate busy-poll mode (`EPIOCSPARAMS`, Linux 6.9 and later), and zero-copy send is a separate
   mechanism (`MSG_ZEROCOPY`).
 
 `io_uring` adds a single unified submission/completion interface that covers
@@ -80,7 +80,7 @@ epoll instance (struct eventpoll)
 ```
 
 `epoll_wait` does work proportional to the number of *ready* fds it returns,
-not the number of registered fds. That is the key insight epoll contributed.
+not the number of registered fds. 
 
 ### Edge-triggered vs level-triggered
 
@@ -93,8 +93,8 @@ not the number of registered fds. That is the key insight epoll contributed.
 ### EPOLLONESHOT
 
 `EPOLLONESHOT` disables the fd after one event. Userspace must re-arm with
-`EPOLL_CTL_MOD` after processing. Common pattern in multi-threaded servers to
-avoid two threads waking on the same fd.
+`EPOLL_CTL_MOD` after processing. It keeps a second thread from being woken for the same fd while the first
+is still processing it.
 
 ```c
 ev.events = EPOLLIN | EPOLLONESHOT;
@@ -194,7 +194,7 @@ sqe->len = IORING_POLL_ADD_MULTI;  /* multishot: don't auto-cancel */
 ```
 
 With `IORING_POLL_ADD_MULTI`, a single submission keeps generating CQEs every
-time the fd becomes ready, without re-arming. The request is edge-triggered:
+time the fd becomes ready, without re-arming. In 7.3 the request is edge-triggered (the level flag first appears in 6.0):
 [`io_poll_parse_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n849) adds `EPOLLET` unless
 `IORING_POLL_ADD_LEVEL` is set, and `IORING_OP_POLL_ADD` rejects that flag with
 `-EINVAL` ([`io_poll_add_prep()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n892)).
@@ -238,8 +238,8 @@ sqe->user_data = TAG_FILE_READ;
 io_uring_submit(&ring);
 /* A file on ext4, XFS or btrfs cannot be added to epoll (epoll_ctl fails
    with EPERM), so a plain read() here can block the calling thread.
-   io_uring completes the read inline if the data is cached and otherwise
-   without blocking the submitter. */
+   io_uring completes the read inline if it can and otherwise
+   normally finishes it asynchronously, without the submitter waiting. */
 ```
 
 ---
@@ -250,7 +250,7 @@ io_uring_submit(&ring);
 |---------|-------|---------|
 | Network socket readiness | Yes | Yes (`IORING_OP_POLL_ADD`) |
 | Network socket I/O | Via `recv`/`send` after event | `IORING_OP_RECV` / `IORING_OP_SEND` |
-| Regular file I/O | No (`epoll_ctl` fails with `EPERM`) | Yes (`IORING_OP_READ` / `IORING_OP_WRITE`) |
+| Regular file I/O | Not on files without a poll method, such as ext4, XFS and btrfs (`epoll_ctl` fails with `EPERM`) | Yes (`IORING_OP_READ` / `IORING_OP_WRITE`) |
 | Pipes and FIFOs | Yes | Yes |
 | `eventfd` / `timerfd` | Yes | Yes (`IORING_OP_POLL_ADD`) |
 | Zero-copy send | Separate mechanism (`MSG_ZEROCOPY`) | Yes (`IORING_OP_SEND_ZC`, kernel ≥ 6.0) |
@@ -335,18 +335,11 @@ effect depends on the workload, kernel version and CPU mitigations.
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <fcntl.h>
 #include <unistd.h>
-#include <string.h>
 #include <errno.h>
 
 #define MAX_EVENTS 64
 #define BUF_SIZE   4096
-
-static void set_nonblocking(int fd) {
-    int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-}
 
 int main(void) {
     int listen_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -480,7 +473,9 @@ int main(void) {
             /* multishot: the accept stays armed while IORING_CQE_F_MORE is
                set; when it is clear, the accept has ended and must be
                submitted again */
-            if (!(cqe->flags & IORING_CQE_F_MORE)) {
+            /* a persistent error such as -EMFILE would make this loop
+               spin; production code would back off before resubmitting */
+            if (!(cqe->flags & IORING_CQE_F_MORE) && cqe->res != -EMFILE) {
                 submit_accept(&ring, listen_fd);
                 io_uring_submit(&ring);
             }
@@ -520,9 +515,9 @@ Key differences between the two versions:
   `accept4` and `epoll_ctl ADD` per client.
 - Neither example handles short writes: a `send` can accept fewer bytes than
   requested, and production code has to send the rest.
-- At high throughput, multiple CQEs can be drained in one `io_uring_wait_cqe`
-  loop before the next submit, amortizing the submit syscall across many
-  completions.
+- This example submits after every completion. A production loop would drain
+  all ready CQEs (as Migration Step 1 does with `io_uring_for_each_cqe`) and
+  submit once, so that one `io_uring_enter` covers many completions.
 
 ---
 
@@ -571,7 +566,7 @@ ssize_t r = recv(fd, buf, len, 0);
 /* After (one-step: submit RECV, get result in CQE) */
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
 io_uring_prep_recv(sqe, fd, buf, len, 0);
-sqe->user_data = TAG_RECV | ctx;
+sqe->user_data = TAG_RECV | (uintptr_t)c;
 /* result arrives as cqe->res, no separate recv() call */
 ```
 
@@ -656,8 +651,8 @@ batching adds complexity for little gain.
 
 **`eventfd` / `signalfd` / `timerfd` heavy usage.** These are all valid epoll
 targets. While io_uring can `POLL_ADD` on them, the existing epoll integration
-is mature and well-understood. Migration offers minimal gain if the workload is
-already dominated by these special fds.
+already covers them, so a workload dominated by these fds gets little from
+moving the rest.
 
 **Audit and debugging tools.** Profiling and tracing keyed on
 `epoll_wait` calls does not see io_uring's operations one by one: most of its
@@ -666,8 +661,7 @@ to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
 deeply embedded in a production system (Nginx, HAProxy, Redis), the cost of
-migration and re-testing is weighed against the gains, and a measured
-bottleneck is a reasonable trigger.
+migration and re-testing has a cost that has to be set against the gains.
 
 ---
 
@@ -683,7 +677,7 @@ cost of epoll grows with the event rate. io_uring's batched submit/complete
 loop spreads that cost across the events handled per syscall.
 
 **Mixed file + network I/O.** Databases, object stores, and proxies that
-read files and serve network clients in the same loop benefit most. With epoll,
+read files and serve network clients in the same loop have both kinds of work. With epoll,
 file I/O requires a thread pool (because regular files on common filesystems cannot be added to
 epoll) or Linux AIO (`libaio`), which has its own submission and completion calls
 to fit around the event loop. io_uring handles both with
@@ -702,7 +696,7 @@ userspace→kernel buffer copy on `send`, though the kernel can fall back to cop
 response bodies and streaming media, where that copy is a larger share of the
 work.
 
-**Wanting to simplify the I/O threading model.** epoll-based servers often
+**Wanting to simplify the I/O threading model.** epoll-based servers may
 have a dedicated thread pool for blocking file I/O alongside the event loop
 threads. io_uring can express both in a single ring, which removes the separate thread
 pool from the application's own code.
