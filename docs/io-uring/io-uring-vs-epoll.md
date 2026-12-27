@@ -12,7 +12,7 @@ The Unix answer has evolved through several interfaces:
 
 | Interface | Introduced | Mechanism | Scalability limit |
 |-----------|-----------|-----------|-------------------|
-| `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap |
+| `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap with the standard `fd_set` |
 | `poll(2)` | — | linear scan of `pollfd[]` | O(N) per call |
 | `epoll(7)` | Linux 2.5.44 | red-black tree + ready list | O(1) per event |
 | `io_uring` | Linux 5.1 | shared-memory rings | — |
@@ -31,7 +31,7 @@ The gaps that remained:
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
 - No way to batch submissions or results across heterogeneous operation types.
 - No kernel-side submission polling and no integrated timers. epoll has a
-  separate busy-poll mode (since Linux 4.12, with per-instance parameters through `EPIOCSPARAMS` since 6.9), and zero-copy send is a separate
+  separate busy-poll mode (since Linux 4.12, when built with `CONFIG_NET_RX_BUSY_POLL`, with per-instance parameters through `EPIOCSPARAMS` since 6.9), and zero-copy send is a separate
   mechanism (`MSG_ZEROCOPY`).
 
 `io_uring` adds a single unified submission/completion interface that covers
@@ -280,7 +280,7 @@ Client sends data:
   3. send(fd, buf, len, 0)    ← write response
   [4. epoll_ctl(MOD, ...)     ← re-arm if EPOLLONESHOT]
 
-= 3–4 syscalls per request
+= up to 3–4 syscalls per request when nothing is batched
 ```
 
 ### io_uring path (without SQPOLL)
@@ -639,7 +639,7 @@ Sources for the list, each at the first tag that has it in
 [`IORING_RECV_MULTISHOT`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.0#n276).
 SQPOLL needed `CAP_SYS_ADMIN` in
 [5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n7786) and `CAP_SYS_ADMIN` or `CAP_SYS_NICE` in
-[5.11](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.11#n8173).
+[5.11](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.11#n8173), and neither in [5.13](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.13#n7955) (the SQPOLL setup branch has no `capable()` call).
 
 Mainline kernels older than 5.1 have no io_uring. The list above shows some of the features
 that later releases added, so the deployment target's kernel decides which
