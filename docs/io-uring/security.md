@@ -67,7 +67,7 @@ The sysctls are checked in `io_uring_setup()` ([`io_uring_allowed()`](https://gi
 
 ## `IORING_REGISTER_RESTRICTIONS`
 
-A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN`, and the restrictions apply to rings the task creates afterwards.
+A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN` in the task's user namespace, and the restrictions apply to rings the task creates afterwards.
 
 Restriction types:
 
@@ -159,8 +159,8 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 
     /*
      * ring_fd is now enabled and locked: any SQE with an opcode other
-     * than READ or WRITE, or with disallowed flags, is rejected (with
-     * -EACCES in its CQE once it passes basic validation), and any valid
+     * than READ or WRITE, or with disallowed flags, is rejected (normally
+     * with -EACCES in its CQE), and any valid
      * registration opcode other than
      * IORING_REGISTER_ENABLE_RINGS makes io_uring_register() fail
      * with -EACCES. Hand ring_fd to the untrusted
@@ -172,7 +172,7 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 }
 ```
 
-Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. An SQE that passes the earlier validation (known opcode, known flags, flags the opcode supports) but uses an opcode the list does not allow, or a flag that is disallowed or missing, completes with `-EACCES` in its CQE. An SQE that fails that validation completes with `-EINVAL` or `-EOPNOTSUPP` instead. A disallowed registration opcode fails the `io_uring_register()` call with `-EACCES`.
+Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. An SQE that the list rejects completes with `-EACCES` in its CQE. Other validation (unknown opcode or flags) can fail the SQE with a different error, and the order of those checks differs between releases. A disallowed registration opcode fails the `io_uring_register()` call with `-EACCES`.
 
 ## CVEs and kernel hardening
 
@@ -220,7 +220,7 @@ Create the ring with `IORING_SETUP_R_DISABLED`, register `IORING_REGISTER_RESTRI
 
 **Seccomp policy**
 
-If the process does not need io_uring at all, block `io_uring_setup` in the seccomp filter. If no process on the system needs io_uring, `kernel.io_uring_disabled` (Linux 6.6 and later, system-wide) stops ring creation altogether. If the process creates a ring during initialization and then drops privileges, block `io_uring_setup` after ring creation — this prevents a compromised process from creating additional, unrestricted rings.
+If the process does not need io_uring at all, block `io_uring_setup` in the seccomp filter. If no process on the system needs io_uring, setting `kernel.io_uring_disabled` to 2 (Linux 6.6 and later, system-wide) stops ring creation altogether. If the process creates a ring during initialization and then drops privileges, block `io_uring_setup` after ring creation — this prevents a compromised process from creating additional, unrestricted rings.
 
 **Avoid `personality` (registered credentials) unless necessary**
 
