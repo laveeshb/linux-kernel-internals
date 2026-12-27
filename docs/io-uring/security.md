@@ -67,7 +67,7 @@ The sysctls are checked in `io_uring_setup()` ([`io_uring_allowed()`](https://gi
 
 ## `IORING_REGISTER_RESTRICTIONS`
 
-A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN`. The restrictions are copied into rings the task creates afterwards, and registering restrictions on such a ring then fails: with `-EBUSY` on a disabled ring, where the copy counts as the single registration, and with `-EACCES` if the copied list restricts registration opcodes and does not allow the one being registered (from 7.3 and 7.2.11 that check also applies to a disabled ring). From 7.3 (and 7.2.11 in the stable tree, commit [`6da8f402e362`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=6da8f402e362b2f546e2efb7167fc9597aef6faf)) a task list that restricts registration therefore has to allow `IORING_REGISTER_ENABLE_RINGS` for the task to enable rings it creates disabled. In 7.0 to 7.2.10 a disabled ring was exempt from the copied list. On an enabled ring the call fails with `-EACCES` if the copied list restricts registration and does not allow `IORING_REGISTER_RESTRICTIONS`, and with `-EBADFD` otherwise. From 7.4 (and 7.3.2 in the stable tree, commit [`4a93427e99a8`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=4a93427e99a8524f3612f29ec8bc0da5f8435a51)) the same list also applies to the task's own fd -1 calls.
+A trusted component can **lock a ring down** before handing the ring fd to an untrusted component. To restrict a ring, create it disabled (`IORING_SETUP_R_DISABLED`). The component registers restrictions with `IORING_REGISTER_RESTRICTIONS` (`io_uring_register(2)`), which accepts an array of `struct io_uring_restriction` entries, and then enables the ring with `IORING_REGISTER_ENABLE_RINGS`. On a ring that is already enabled, the registration fails with `-EBADFD` ([`io_register_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.3#n173)). Only a single registration is allowed per ring, and restrictions cannot be removed for the lifetime of the ring. From Linux 7.0 a task can also register restrictions for itself by calling `io_uring_register()` with fd -1 ([`io_register_restrictions_task()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n201)). Like a seccomp filter, this needs `no_new_privs` or `CAP_SYS_ADMIN`. The restrictions are copied into rings the task creates afterwards, and registering restrictions on such a ring then fails: with `-EBUSY` on a disabled ring, where the copy counts as the single registration, and with `-EACCES` if the copied list restricts registration opcodes and does not allow the one being registered (from 7.3 and 7.2.11 that check also applies to a disabled ring). From 7.3 (and 7.2.11 in the stable tree, commit [`6da8f402e362`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=6da8f402e362b2f546e2efb7167fc9597aef6faf)) a task list that restricts registration therefore has to allow `IORING_REGISTER_ENABLE_RINGS` for the task to enable rings it creates disabled. In 7.0 to 7.2.10 (and in all 7.0.y and 7.1.y releases to date) a disabled ring was exempt from the copied list. On an enabled ring the call fails with `-EACCES` if the copied list restricts registration and does not allow `IORING_REGISTER_RESTRICTIONS`, and with `-EBADFD` otherwise. From 7.4 (and 7.3.2 in the stable tree, commit [`4a93427e99a8`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=4a93427e99a8524f3612f29ec8bc0da5f8435a51)) the same list also applies to the task's own fd -1 calls.
 
 Restriction types:
 
@@ -80,7 +80,7 @@ Restriction types:
 
 What a restriction list restricts depends on the release. Up to Linux 6.19 a ring with any restriction registered rejects every registration opcode and every SQE opcode that the list does not allow. From 7.0 the two are tracked separately ([`io_parse_restrictions()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/register.c?h=v7.0#n111)): registration opcodes are restricted only if the list has an `IORING_RESTRICTION_REGISTER_OP` entry and SQE opcodes only if it has an `IORING_RESTRICTION_SQE_OP` or SQE-flags entry. An empty list restricts both. A list should therefore contain both kinds of entry.
 
-Registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c` through 7.3 and in `io_uring/io_uring.h` in 7.4.
+In mainline, registration of restrictions lives in `io_uring/register.c` from Linux 6.8, in `io_uring/io_uring.c` from 6.0 to 6.7, and in `fs/io_uring.c` before 6.0. Stable 5.10.162 and 5.15.83 and later already have the `io_uring/` directory. The per-SQE check, `io_check_restriction()`, is in `io_uring/io_uring.c` through mainline 7.3 and in `io_uring/io_uring.h` from 7.4 (stable 7.3.9 and later too).
 
 ### Example: handing a restricted ring to an untrusted component
 
@@ -159,8 +159,8 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 
     /*
      * ring_fd is now enabled and locked: any SQE with an opcode other
-     * than READ or WRITE, or with disallowed flags, is rejected with
-     * -EACCES, and so is any registration opcode other than
+     * than READ or WRITE, or with disallowed flags, completes with
+     * -EACCES in its CQE, and any registration opcode other than
      * IORING_REGISTER_ENABLE_RINGS. Hand ring_fd to the untrusted
      * component, together with the params the kernel filled in
      * (sq_entries, cq_entries, sq_off, cq_off), which it needs to map
@@ -170,7 +170,7 @@ int setup_restricted_ring(unsigned sq_entries, struct io_uring_params *params)
 }
 ```
 
-Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. Attempts to use a disallowed opcode or flag return `-EACCES`.
+Once the ring is enabled with restrictions registered, the kernel checks each SQE against the restriction bitmap in `io_ring_ctx->restrictions` on the hot submission path. An SQE with a valid opcode or flag that the list does not allow completes with `-EACCES` in its CQE. A disallowed registration opcode fails the `io_uring_register()` call with `-EACCES`.
 
 ## CVEs and kernel hardening
 
@@ -226,7 +226,7 @@ The `personality` field in an SQE allows operations to run under a pre-registere
 
 **Monitor with audit**
 
-`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written only if an audit rule matches (a rule on the io_uring filter list; for an operation that runs inside `io_uring_enter`, a syscall rule that matches that call; or a rule on a file the operation touches). Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules for these syscalls and records surface unexpected ring creation and the operations that are recorded.
+`io_uring_setup` and `io_uring_register` are audited like any other syscall. Since Linux 5.16 the audit subsystem also has an io_uring record type, `AUDIT_URINGOP` (1336), which covers individual operations. A record is written if an audit rule matches (a rule on the io_uring filter list; for an operation that runs inside `io_uring_enter`, a syscall rule that matches that call; or a rule on a file the operation touches), or if another audit record, such as an LSM denial, is generated while the operation runs. Opcodes flagged `audit_skip` (in `io_uring/opdef.c` from 6.0), including `IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_SEND` and `IORING_OP_RECV`, produce no record. In environments with auditd or a SIEM ingesting audit logs, rules for these syscalls and records surface unexpected ring creation and the operations that are recorded.
 
 ## Further reading
 

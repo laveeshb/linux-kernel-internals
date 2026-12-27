@@ -79,8 +79,8 @@ epoll instance (struct eventpoll)
        epoll_wait drains rdllist into the userspace events[] array.
 ```
 
-`epoll_wait` does work proportional to the number of *ready* fds it returns,
-not the number of registered fds.
+`epoll_wait` scans the ready list, not every registered fd, so its work
+grows with the number of ready fds and not with the number registered.
 
 ### Edge-triggered vs level-triggered
 
@@ -231,7 +231,7 @@ io_uring_submit(&ring);
 ### File I/O without threads
 
 ```c
-/* Regular file read — actually async, not O_NONBLOCK faking */
+/* Regular file read — submitted through the ring, not O_NONBLOCK faking */
 sqe = io_uring_get_sqe(&ring);
 io_uring_prep_read(sqe, file_fd, buf, 4096, offset);
 sqe->user_data = TAG_FILE_READ;
@@ -400,7 +400,6 @@ int main(void) {
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include <errno.h>
 
 #define QUEUE_DEPTH  256
 #define BUF_SIZE     4096
@@ -567,7 +566,7 @@ ssize_t r = recv(fd, buf, len, 0);
 /* After (one-step: submit RECV, get result in CQE) */
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
 io_uring_prep_recv(sqe, fd, buf, len, 0);
-sqe->user_data = TAG_RECV | (uintptr_t)c;
+sqe->user_data = TAG_RECV | (uintptr_t)conn;  /* conn: your per-connection struct */
 /* result arrives as cqe->res, no separate recv() call */
 ```
 
@@ -642,7 +641,7 @@ SQPOLL needed `CAP_SYS_ADMIN` in
 [5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n7786) and `CAP_SYS_ADMIN` or `CAP_SYS_NICE` in
 [5.11](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.11#n8173).
 
-Kernels older than 5.1 have no io_uring. The list above shows some of the features
+Mainline kernels older than 5.1 have no io_uring. The list above shows some of the features
 that later releases added, so the deployment target's kernel decides which
 opcodes are available.
 
@@ -661,8 +660,8 @@ activity happens inside `io_uring_enter` or in kernel threads, so tooling needs
 to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
-deeply embedded in a production system (Nginx, HAProxy, Redis), the cost of
-migration and re-testing have a cost that has to be set against the gains.
+deeply embedded in a production system (Nginx, HAProxy, Redis), migration and
+re-testing have a cost that has to be set against the gains.
 
 ---
 
