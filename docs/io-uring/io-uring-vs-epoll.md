@@ -8,12 +8,12 @@ Modern servers need to wait on many file descriptors at once without spinning
 or blocking. The naive approach — one thread per connection — collapses under
 load because of context-switch overhead and memory (each thread needs a stack).
 
-The Unix answer has evolved through three generations:
+The Unix answer has evolved through several interfaces:
 
 | Interface | Introduced | Mechanism | Scalability limit |
 |-----------|-----------|-----------|-------------------|
-| `select(2)` | BSD 4.2 | bitmap scan | O(maxfd); 1024 fd cap |
-| `poll(2)` | SVR3 | linear scan of `pollfd[]` | O(N) per call |
+| `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap |
+| `poll(2)` | — | linear scan of `pollfd[]` | O(N) per call |
 | `epoll(7)` | Linux 2.5.44 | red-black tree + ready list | O(1) per event |
 | `io_uring` | Linux 5.1 | shared-memory rings | no syscall to submit while the SQPOLL thread is awake |
 
@@ -29,12 +29,14 @@ The gaps that remained:
 - Every operation still needs at least one syscall: `epoll_ctl` to register,
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
 - No way to batch submissions or results across heterogeneous operation types.
-- No kernel-side polling and no integrated timers. Zero-copy send exists as a
-  separate mechanism (`MSG_ZEROCOPY`).
+- No kernel-side submission polling and no integrated timers. epoll has a
+  separate busy-poll mode (`EPIOCSPARAMS`), and zero-copy send is a separate
+  mechanism (`MSG_ZEROCOPY`).
 
 `io_uring` adds a single unified submission/completion interface that covers
 network I/O, file I/O, timers, and cancellation. Under SQPOLL, userspace
-submits work by writing to shared memory — zero syscalls.
+submits work by writing to shared memory, with no syscall while the SQPOLL
+thread is awake.
 
 ---
 
@@ -82,7 +84,7 @@ not the number of registered fds. That is the key insight epoll contributed.
 ### Edge-triggered vs level-triggered
 
 - **Level-triggered (default):** `epoll_wait` returns an fd as long as data is
-  available. Safe with standard blocking reads.
+  available.
 - **Edge-triggered (`EPOLLET`):** fires only on *state change* (new data
   arrival). Userspace must drain the fd completely with non-blocking reads.
   Used to reduce spurious wakeups at the cost of more careful buffering.
@@ -119,7 +121,7 @@ call, which can block.
 
 ### Syscall cost per batch
 
-Every I/O round-trip involves at minimum:
+Every I/O round-trip involves these calls:
 
 ```
 epoll_wait()          — syscall 1: block/wait
@@ -176,7 +178,7 @@ io_uring_submit(&ring);
 /* Later, harvest completions */
 struct io_uring_cqe *cqe;
 io_uring_wait_cqe(&ring, &cqe);
-if (cqe->res & POLLIN) {
+if (cqe->res >= 0 && (cqe->res & POLLIN)) {
     handle_readable((struct conn *)cqe->user_data);
 }
 io_uring_cqe_seen(&ring, cqe);
@@ -191,8 +193,11 @@ sqe->len = IORING_POLL_ADD_MULTI;  /* multishot: don't auto-cancel */
 ```
 
 With `IORING_POLL_ADD_MULTI`, a single submission keeps generating CQEs every
-time the fd becomes ready, without re-arming. Add `IORING_POLL_ADD_LEVEL`
-(6.0) for level-triggered behaviour. Cancel with `IORING_OP_POLL_REMOVE`.
+time the fd becomes ready, without re-arming. The request is edge-triggered:
+[`io_poll_parse_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n849) adds `EPOLLET` unless
+`IORING_POLL_ADD_LEVEL` is set, and `IORING_OP_POLL_ADD` rejects that flag with
+`-EINVAL` ([`io_poll_add_prep()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/poll.c?h=v7.3#n892)).
+Cancel with `IORING_OP_POLL_REMOVE`.
 
 ```c
 /* Cancel a multishot poll */
@@ -247,7 +252,7 @@ io_uring_submit(&ring);
 | Pipes and FIFOs | Yes | Yes |
 | `eventfd` / `timerfd` | Yes | Yes (`IORING_OP_POLL_ADD`) |
 | Zero-copy send | Separate mechanism (`MSG_ZEROCOPY`) | Yes (`IORING_OP_SEND_ZC`, kernel ≥ 6.0) |
-| Kernel-side polling | No | Yes (`IORING_SETUP_SQPOLL`) |
+| Kernel-side submission polling | No (busy-poll mode is separate) | Yes (`IORING_SETUP_SQPOLL`) |
 | Batched submission | No (one fd per `epoll_ctl`) | Yes (fill ring, one submit) |
 | Batched completion harvest | Yes (`epoll_wait` returns N) | Yes (drain CQ ring) |
 | Linked/chained operations | No | Yes (`IOSQE_IO_LINK`, `IOSQE_IO_HARDLINK`) |
@@ -258,7 +263,7 @@ io_uring_submit(&ring);
 | POSIX portability | Linux only | Linux only (5.1+) |
 | BSD / macOS equivalent | `kqueue` | No equivalent |
 | Minimum kernel version | 2.5.44 | 5.1 |
-| Userspace library | None needed | `liburing` (highly recommended) |
+| Userspace library | None needed | `liburing` |
 
 ---
 
@@ -280,10 +285,11 @@ Client sends data:
 
 ```
 Client sends data:
-  1. io_uring_enter()         ← submit RECV + SEND SQEs, wait for CQEs
-                                 (or io_uring_submit + io_uring_wait_cqe)
+  1. io_uring_enter()         ← submit the SQEs for N connections (RECV, or the
+                                 SEND for a RECV that just completed) and wait
+                                 for CQEs (or io_uring_submit + io_uring_wait_cqe)
 
-= 1 syscall per batch of N requests
+= 1 syscall per batch of N SQEs, not per request
 ```
 
 ### io_uring path (with SQPOLL)
@@ -294,7 +300,8 @@ Client sends data:
   Completions appear in CQ ring
   Userspace reads CQ ring directly
 
-= 0 syscalls per request (while ring is active)
+= no syscall while the SQPOLL thread is awake
+  (io_uring_enter is needed to wake it, or to block waiting for completions)
 ```
 
 ### Where the syscall savings come from
@@ -322,6 +329,7 @@ effect depends on the workload, kernel version and CPU mitigations.
 ### epoll version
 
 ```c
+#define _GNU_SOURCE  /* for accept4() */
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -392,6 +400,8 @@ int main(void) {
 
 ```c
 #include <liburing.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
@@ -445,7 +455,8 @@ int main(void) {
     struct io_uring ring;
     io_uring_queue_init(QUEUE_DEPTH, &ring, 0);
 
-    /* Submit multishot accept once — no re-arm needed */
+    /* Submit multishot accept; re-submit it if a CQE arrives without
+       IORING_CQE_F_MORE (see the accept branch below) */
     submit_accept(&ring, listen_fd);
     io_uring_submit(&ring); /* one-time setup syscall */
 
@@ -464,7 +475,13 @@ int main(void) {
                 submit_recv(&ring, c); /* post RECV immediately */
                 io_uring_submit(&ring);
             }
-            /* multishot: accept SQE remains active, no re-arm */
+            /* multishot: the accept stays armed while IORING_CQE_F_MORE is
+               set; when it is clear, the accept has ended and must be
+               submitted again */
+            if (!(cqe->flags & IORING_CQE_F_MORE)) {
+                submit_accept(&ring, listen_fd);
+                io_uring_submit(&ring);
+            }
 
         } else if (tag == TAG_RECV) {
             struct conn *c = ptr;
@@ -496,9 +513,11 @@ Key differences between the two versions:
 
 - The io_uring version never calls `epoll_ctl`, `recv`, or `send` directly —
   those are expressed as SQEs.
-- `multishot_accept` fires a CQE for every new connection without re-arming;
-  the equivalent epoll code must call `accept4` in a loop plus `epoll_ctl ADD`
-  per client.
+- `multishot_accept` fires a CQE for every new connection without re-arming
+  while `IORING_CQE_F_MORE` is set; the equivalent epoll code must call
+  `accept4` in a loop plus `epoll_ctl ADD` per client.
+- Neither example handles short writes: a `send` can accept fewer bytes than
+  requested, and production code has to send the rest.
 - At high throughput, multiple CQEs can be drained in one `io_uring_wait_cqe`
   loop before the next submit, amortising the submit syscall across many
   completions.
@@ -517,6 +536,7 @@ for (int i = 0; i < n; i++) { handle(events[i]); }
 /* After */
 struct io_uring_cqe *cqe;
 unsigned head;
+io_uring_submit_and_wait(&ring, 1);  /* wait for at least one completion */
 unsigned count = 0;
 io_uring_for_each_cqe(&ring, head, cqe) {
     handle_cqe(cqe);
@@ -596,8 +616,8 @@ Phase 3: remove epoll entirely
 **Portability is required.** epoll is Linux-only, but it has been around since
 2.5.44. If the codebase must also compile on FreeBSD, macOS, or OpenBSD —
 where `kqueue` is the equivalent — an abstraction layer (libevent or libuv, for example)
-that speaks epoll on Linux and kqueue elsewhere is a better fit than
-io_uring.
+that speaks epoll on Linux and kqueue elsewhere keeps one code path, while
+io_uring is Linux-only.
 
 **Kernel version constraints.** Mainline releases that added io_uring features:
 
@@ -611,8 +631,22 @@ io_uring.
 6.0   — multishot recv/recvmsg, IORING_OP_SEND_ZC
 ```
 
-If the deployment target is RHEL 8 (kernel 4.18) or any kernel older than
-5.10, io_uring either is unavailable or lacks important features.
+Sources for the list, each at the first tag that has it in
+`include/uapi/linux/io_uring.h`:
+[`IORING_OP_SPLICE`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.7#n129),
+[`IOSQE_BUFFER_SELECT`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.7#n86),
+[`IORING_REGISTER_RESTRICTIONS`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.10#n272),
+[`IORING_POLL_ADD_MULTI`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.13#n166),
+[`IORING_ACCEPT_MULTISHOT`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v5.19#n262),
+[`IORING_OP_SEND_ZC`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.0#n208) and
+[`IORING_RECV_MULTISHOT`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.0#n276).
+SQPOLL needed `CAP_SYS_ADMIN` in
+[5.10](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.10#n7786) and `CAP_SYS_ADMIN` or `CAP_SYS_NICE` in
+[5.11](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.11#n8173).
+
+Kernels older than 5.1 have no io_uring. The list above shows which features
+each later release added, so the deployment target's kernel decides which
+opcodes are available.
 
 **Small, simple event loops.** A single-threaded daemon watching 10 sockets
 with a few thousand requests per second has little to batch, so io_uring's
@@ -623,16 +657,15 @@ targets. While io_uring can `POLL_ADD` on them, the existing epoll integration
 is mature and well-understood. Migration offers minimal gain if the workload is
 already dominated by these special fds.
 
-**Audit and debugging tools.** Tools like strace, perf, and BPF-based
-observability hooks have decades of epoll tracing support. io_uring syscall
-patterns are different enough to break naive `epoll_wait`-based profiling.
-BPF tracing of `io_uring_enter` works, but needs tooling that understands
-io_uring.
+**Audit and debugging tools.** Profiling and tracing keyed on
+`epoll_wait` calls does not see io_uring's operations one by one: most of its
+activity happens inside `io_uring_enter` or in kernel threads, so tooling needs
+to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
 deeply embedded in a production system (Nginx, HAProxy, Redis), the cost of
-migration and re-testing outweighs the gains unless a specific bottleneck has
-been measured.
+migration and re-testing is weighed against the gains, and a measured
+bottleneck is a reasonable trigger.
 
 ---
 
@@ -650,13 +683,13 @@ loop spreads that cost across the events handled per syscall.
 **Mixed file + network I/O.** Databases, object stores, and proxies that
 read files and serve network clients in the same loop benefit most. With epoll,
 file I/O requires a thread pool (because regular files cannot be added to
-epoll) or Linux AIO (`libaio`), both of which are separate from the event
-loop. io_uring handles both with
+epoll) or Linux AIO (`libaio`), which has its own submission and completion calls
+to fit around the event loop. io_uring handles both with
 identical SQE/CQE semantics.
 
 **Replacing Linux AIO for databases.** `libaio` submits with `io_submit` and
-collects results with `io_getevents`. io_uring covers the same ground and adds
-sockets, buffered I/O and other operations in one interface.
+collects results with `io_getevents`. io_uring covers file I/O through the same
+SQE/CQE interface it uses for sockets and other operations.
 
 **Latency-critical paths.** With SQPOLL and registered fds/buffers, the data
 path can be entirely in shared memory — no syscall crossing on the hot path
@@ -669,8 +702,8 @@ work.
 
 **Wanting to simplify the I/O threading model.** epoll-based servers often
 have a dedicated thread pool for blocking file I/O alongside the event loop
-threads. io_uring unifies both into a single ring, eliminating the synchronisation
-overhead between the thread pool and the event loop.
+threads. io_uring can express both in a single ring, which removes the separate thread
+pool from the application's own code.
 
 ---
 
@@ -718,14 +751,14 @@ io_uring_cqe_seen(&ring, cqe);
 ```
 
 `IORING_CQE_F_MORE` being set means the multishot poll is still armed in the
-kernel. When it is absent (cancelled, error, or `IORING_OP_POLL_REMOVE`), the
-fd is no longer watched.
+kernel. When it is absent (cancelled, error, `IORING_OP_POLL_REMOVE`, or a
+completion that could not be posted), the fd is no longer watched.
 
 ### Cancelling a multishot poll
 
 ```c
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
-io_uring_prep_poll_remove(sqe, conn);  /* matches user_data */
+io_uring_prep_poll_remove(sqe, (uintptr_t)conn);  /* matches user_data */
 io_uring_submit(&ring);
 /* A CQE with res == 0 confirms cancellation */
 ```
