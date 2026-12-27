@@ -187,8 +187,8 @@ sqe->len = IORING_POLL_ADD_MULTI;  /* multishot: don't auto-cancel */
 ```
 
 With `IORING_POLL_ADD_MULTI`, a single submission keeps generating CQEs every
-time the fd becomes ready — equivalent to level-triggered epoll without
-re-arming. Cancel with `IORING_OP_POLL_REMOVE`.
+time the fd becomes ready, without re-arming. Add `IORING_POLL_ADD_LEVEL`
+(6.0) for level-triggered behaviour. Cancel with `IORING_OP_POLL_REMOVE`.
 
 ```c
 /* Cancel a multishot poll */
@@ -247,7 +247,7 @@ io_uring_submit(&ring);
 | Linked/chained operations | No | Yes (`IOSQE_IO_LINK`, `IOSQE_IO_HARDLINK`) |
 | Multishot (persistent) | Yes (level-triggered default) | Yes (`IORING_POLL_ADD_MULTI`, multishot accept/recv) |
 | Integrated timeouts | Partial (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
-| Cancellation | No | Yes (`IORING_OP_CANCEL`) |
+| Cancellation | No | Yes (`IORING_OP_ASYNC_CANCEL`) |
 | Fixed buffers / registered fds | No | Yes (`IORING_REGISTER_BUFFERS` / `IORING_REGISTER_FILES`) |
 | POSIX portability | Linux only | Linux only (5.1+) |
 | BSD / macOS equivalent | `kqueue` | No equivalent |
@@ -291,20 +291,23 @@ Client sends data:
 = 0 syscalls per request (while ring is active)
 ```
 
-### Directional effects, not hard numbers
+### Where the syscall savings come from
 
-Exact percentages vary too much by workload, kernel version, and CPU
-mitigations to state as fixed figures, but the direction is consistent:
+These follow from the design. They are not measurements, and the size of the
+effect depends on the workload, kernel version and CPU mitigations.
 
-- At high connection counts, syscall overhead becomes a measurable share of
-  total CPU time for epoll-based servers.
-- SQPOLL substantially cuts syscall count in echo-server-style workloads by
-  moving submission off the calling thread entirely.
+- An epoll server makes an `epoll_wait` call per batch of ready fds, plus a
+  `read` or `write` syscall per operation. Operations submitted together to
+  io_uring share the cost of one `io_uring_enter` call.
 - Batching submissions — filling the SQ ring before a single
   `io_uring_enter` call — amortizes the fixed per-syscall cost across many
   operations.
-- Zero-copy send (`IORING_OP_SEND_ZC`) avoids a user→kernel buffer copy on
-  send, with the benefit growing as message size grows past a few KB.
+- With SQPOLL, a kernel thread picks up new SQEs, so a busy ring needs no
+  `io_uring_enter` call to submit. After the thread has been idle for
+  `sq_thread_idle` it sleeps, and the application then checks
+  `IORING_SQ_NEED_WAKEUP` and calls `io_uring_enter` to wake it.
+- Zero-copy send (`IORING_OP_SEND_ZC`) avoids copying the user buffer into
+  the kernel on send.
 
 ---
 
@@ -554,9 +557,10 @@ io_uring_queue_init_params(QUEUE_DEPTH, &ring, &params);
    for IORING_SQ_NEED_WAKEUP before calling it */
 ```
 
-Requires `CAP_SYS_ADMIN` on kernels older than 5.11. Starting in 5.11, SQPOLL
-becomes usable by non-root processes that hold `CAP_SYS_NICE`; from 5.13
-onward, no special privileges are needed at all.
+On mainline kernels older than 5.11 SQPOLL requires `CAP_SYS_ADMIN`. In
+5.11 and 5.12 it requires `CAP_SYS_ADMIN` or `CAP_SYS_NICE`. From 5.13 it
+needs no special privileges. Stable branches that carry a later io_uring,
+such as 5.10 from 5.10.162, follow the later behaviour.
 
 ### Incremental migration strategy
 
@@ -586,16 +590,16 @@ where `kqueue` is the equivalent — an abstraction layer (libevent, libuv,
 uv__io_t) that speaks epoll on Linux and kqueue elsewhere is a better fit than
 io_uring.
 
-**Kernel version constraints.** io_uring stabilised across kernel versions:
+**Kernel version constraints.** Mainline releases that added io_uring features:
 
 ```
-5.1   — initial release (incomplete, many bugs)
+5.1   — initial release
 5.7   — IORING_OP_SPLICE, IOSQE_BUFFER_SELECT
-5.10  — IORING_REGISTER_RESTRICTIONS, good stability baseline
+5.10  — IORING_REGISTER_RESTRICTIONS
 5.11  — SQPOLL usable non-root with CAP_SYS_NICE
 5.13  — SQPOLL fully unprivileged, multishot poll (IORING_POLL_ADD_MULTI)
 5.19  — multishot accept
-6.0   — multishot recvmsg, IORING_OP_SEND_ZC stable
+6.0   — multishot recv/recvmsg, IORING_OP_SEND_ZC
 ```
 
 If the deployment target is RHEL 8 (kernel 4.18) or any kernel older than
@@ -645,15 +649,13 @@ and writes, has a fixed 64 KB buffer alignment requirement, and uses
 PostgreSQL, RocksDB, and ScyllaDB have all moved or are moving io_uring paths.
 
 **Latency-critical paths.** With SQPOLL and registered fds/buffers, the data
-path can be entirely in shared memory — no syscall crossing on the hot path.
-SQPOLL workloads with registered fds/buffers commonly report meaningfully
-lower p99 latency than equivalent epoll servers, though the exact
-improvement is workload- and hardware-dependent.
+path can be entirely in shared memory — no syscall crossing on the hot path
+while the SQPOLL thread is awake.
 
 **Zero-copy send for large payloads.** `IORING_OP_SEND_ZC` avoids the
-userspace→kernel buffer copy on `send`. For payloads ≥ 4 KB (typical HTTP
-response bodies, streaming media), this removes a significant memcpy on every
-outbound write.
+userspace→kernel buffer copy on `send`. It suits large payloads such as HTTP
+response bodies and streaming media, where that copy is a larger share of the
+work.
 
 **Wanting to simplify the I/O threading model.** epoll-based servers often
 have a dedicated thread pool for blocking file I/O alongside the event loop
@@ -686,7 +688,7 @@ io_uring_cqe_seen(&ring, cqe);
 /* Must re-submit to watch fd again (like EPOLLONESHOT + EPOLL_CTL_MOD) */
 ```
 
-### Multishot poll (epoll level-triggered equivalent)
+### Multishot poll
 
 ```c
 struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
