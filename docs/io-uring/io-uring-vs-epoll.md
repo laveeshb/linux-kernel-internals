@@ -131,7 +131,7 @@ write() / send()      — syscall 3: send response
 epoll_ctl(MOD/ADD)    — syscall 4: re-arm if EPOLLONESHOT
 ```
 
-At 100 K requests per second, that is 400 K or more syscalls per second if each
+At 100 K requests per second, that is 400 K syscalls per second if each
 request makes the four calls above and nothing is batched. Each syscall crosses
 the user/kernel boundary, and the cost of that crossing depends on the CPU and
 its mitigations.
