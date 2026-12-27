@@ -5,8 +5,8 @@
 ## The problem both solve
 
 Modern servers need to wait on many file descriptors at once without spinning
-or blocking. The naive approach — one thread per connection — costs a
-stack and a context switch per connection.
+or blocking. The naive approach — one thread per connection — needs a
+stack per connection and a context switch per wakeup.
 
 The Unix answer has evolved through several interfaces:
 
@@ -15,7 +15,7 @@ The Unix answer has evolved through several interfaces:
 | `select(2)` | — | bitmap scan | O(maxfd); 1024 fd cap |
 | `poll(2)` | — | linear scan of `pollfd[]` | O(N) per call |
 | `epoll(7)` | Linux 2.5.44 | red-black tree + ready list | O(1) per event |
-| `io_uring` | Linux 5.1 | shared-memory rings | completions are posted to a CQ ring |
+| `io_uring` | Linux 5.1 | shared-memory rings | — |
 
 `epoll` solved the scalability problem for **network sockets**: the kernel
 tracks interest in a red-black tree and pushes ready fds into a linked list
@@ -25,13 +25,13 @@ The gaps that remained:
 
 - Files without a poll method cannot be added to an epoll instance, which
   includes regular files on ext4, XFS and btrfs. `epoll_ctl(EPOLL_CTL_ADD)`
-  fails with `EPERM` for them, so reading such a file means
+  returns -1 with `errno` set to `EPERM` for them, so reading such a file means
   a blocking `read()` or a thread pool.
 - Every operation still needs at least one syscall: `epoll_ctl` to register,
   `epoll_wait` to block, then `read`/`write`/`accept` to do the I/O.
 - No way to batch submissions or results across heterogeneous operation types.
 - No kernel-side submission polling and no integrated timers. epoll has a
-  separate busy-poll mode (`EPIOCSPARAMS`, Linux 6.9 and later), and zero-copy send is a separate
+  separate busy-poll mode (since Linux 4.12, with per-instance parameters through `EPIOCSPARAMS` since 6.9), and zero-copy send is a separate
   mechanism (`MSG_ZEROCOPY`).
 
 `io_uring` adds a single unified submission/completion interface that covers
@@ -80,7 +80,7 @@ epoll instance (struct eventpoll)
 ```
 
 `epoll_wait` does work proportional to the number of *ready* fds it returns,
-not the number of registered fds. 
+not the number of registered fds.
 
 ### Edge-triggered vs level-triggered
 
@@ -400,7 +400,7 @@ int main(void) {
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include <string.h>
+#include <errno.h>
 
 #define QUEUE_DEPTH  256
 #define BUF_SIZE     4096
@@ -473,9 +473,10 @@ int main(void) {
             /* multishot: the accept stays armed while IORING_CQE_F_MORE is
                set; when it is clear, the accept has ended and must be
                submitted again */
-            /* a persistent error such as -EMFILE would make this loop
-               spin; production code would back off before resubmitting */
-            if (!(cqe->flags & IORING_CQE_F_MORE) && cqe->res != -EMFILE) {
+            /* Resubmitting immediately after a persistent error such as
+               -EMFILE would spin; production code would back off or wait
+               for a connection to close first. This example resubmits. */
+            if (!(cqe->flags & IORING_CQE_F_MORE)) {
                 submit_accept(&ring, listen_fd);
                 io_uring_submit(&ring);
             }
@@ -661,7 +662,7 @@ to understand io_uring.
 
 **Existing large codebase with mature epoll logic.** If the event loop is
 deeply embedded in a production system (Nginx, HAProxy, Redis), the cost of
-migration and re-testing has a cost that has to be set against the gains.
+migration and re-testing have a cost that has to be set against the gains.
 
 ---
 
@@ -672,9 +673,9 @@ targeting a kernel that has the io_uring features the design needs, io_uring
 is a candidate. Its syscall savings grow with the number of operations per
 `io_uring_enter` call.
 
-**Many concurrent connections.** With many connections, the per-event syscall
-cost of epoll grows with the event rate. io_uring's batched submit/complete
-loop spreads that cost across the events handled per syscall.
+**Many concurrent connections.** With many connections, the total number of
+syscalls in an epoll loop grows with the event rate. io_uring's batched
+submit/complete loop spreads each syscall across the events handled with it.
 
 **Mixed file + network I/O.** Databases, object stores, and proxies that
 read files and serve network clients in the same loop have both kinds of work. With epoll,
