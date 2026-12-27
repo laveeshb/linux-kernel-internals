@@ -38,7 +38,7 @@ Userspace (seccomp: deny openat) ──► io_uring_enter ──► SQE: IORING_
 
 The diagram shows the io-wq path. A request that can complete inline is executed within the `io_uring_enter` call itself, and a seccomp filter on `openat` does not see it either. (From Linux 7.0 the function is named [`do_file_open()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/openclose.c?h=v7.0#n150).)
 
-`IORING_SETUP_SQPOLL` adds a case: a dedicated kernel polling thread drains the SQ ring, so while that thread is awake the process does not need to call `io_uring_enter` (a syscall that *could* be blocked by seccomp) to submit. The thread sleeps after `sq_thread_idle` milliseconds of inactivity ([`sqpoll.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/sqpoll.c?h=v7.3#n473)), and waking it takes an `io_uring_enter` call.
+`IORING_SETUP_SQPOLL` adds a case: a dedicated kernel polling thread drains the SQ ring, so while that thread is awake the process does not need to call `io_uring_enter` (a syscall that *could* be blocked by seccomp) to submit. The thread sleeps after `sq_thread_idle` milliseconds of inactivity ([`sqpoll.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/sqpoll.c?h=v7.3#n473)). Userspace can wake it with `io_uring_enter` and `IORING_ENTER_SQ_WAKEUP`, and other events, such as the completion of a request already in flight, can also wake it.
 
 Without `IORING_SETUP_SQPOLL` (the default), there is no dedicated polling thread, but a filter still sees only `io_uring_enter`: the operations a call submits are not evaluated as syscalls, wherever they complete.
 
