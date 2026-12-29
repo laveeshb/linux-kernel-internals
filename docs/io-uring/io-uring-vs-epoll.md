@@ -14,7 +14,7 @@ The Unix answer has evolved through several interfaces:
 |-----------|-----------|-----------|-------------------|
 | `select(2)` | — | bitmaps ([`core_sys_select()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v7.3#n621)) | 1024 fd cap with the standard `fd_set` ([`__FD_SETSIZE`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/posix_types.h?h=v7.3#n23)) |
 | `poll(2)` | — | walks the `pollfd[]` array ([`do_poll()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v7.3#n883)) | visits all N entries on each call |
-| `epoll(7)` | [Linux 2.5.44](https://man7.org/linux/man-pages/man7/epoll.7.html) | red-black tree ([`rbr`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n320)) + ready list ([`rdllist`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n311)) | `epoll_wait` returns entries from the ready list ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2128)) |
+| `epoll(7)` | — | red-black tree ([`rbr`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n320)) + ready list ([`rdllist`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n311)) | `epoll_wait` returns entries from the ready list ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2128)) |
 | `io_uring` | [Linux 5.1](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/io_uring.c?h=v5.1) (`fs/io_uring.c` is absent in 5.0) | shared-memory rings | — |
 
 `epoll` solved the scalability problem for **network sockets**: the kernel
@@ -84,15 +84,14 @@ grows with the number of ready fds and not with the number registered.
 
 ### Edge-triggered vs level-triggered
 
-- **Level-triggered (default, [epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)):** `epoll_wait` returns an fd as long as data is
-  available.
+- **Level-triggered (default):** an fd that was returned stays on the ready list, so `epoll_wait` returns it again while it is still ready ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2114)).
 - **Edge-triggered (`EPOLLET`):** fires only on *state change* (new data
   arrival). Userspace must drain the fd completely with non-blocking reads.
 
 ### EPOLLONESHOT
 
 `EPOLLONESHOT` disables the fd after one event. Userspace must re-arm with
-`EPOLL_CTL_MOD` after processing. The epoll(7) man page gives the reason: with edge-triggered epoll, multiple events can be generated for multiple chunks of data, and `EPOLLONESHOT` disables the descriptor after the first event until it is re-armed ([epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html)).
+`EPOLL_CTL_MOD` after processing. After one event `EPOLLONESHOT` clears the event mask, which leaves the descriptor disabled until the next `EPOLL_CTL_MOD` ([`ep_send_events()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2112), [`ep_poll_callback()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n1507)).
 
 ```c
 ev.events = EPOLLIN | EPOLLONESHOT;
@@ -148,7 +147,7 @@ deadline on an individual operation.
 ### No cancellation
 
 There is no operation that cancels an individual `epoll_wait` call: it returns
-when an event arrives, the timeout expires or a signal interrupts it ([epoll_wait(2)](https://man7.org/linux/man-pages/man2/epoll_wait.2.html)).
+when an event arrives, the timeout expires or a signal interrupts it, in which case it returns `-EINTR` ([`ep_poll()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/eventpoll.c?h=v7.3#n2301)).
 
 ---
 
@@ -259,7 +258,6 @@ io_uring_submit(&ring);
 | Integrated timeouts | No (`timerfd` workaround) | Yes (`IORING_OP_TIMEOUT`, timeout-linked ops) |
 | Cancellation | No | Yes (`IORING_OP_ASYNC_CANCEL`) |
 | Fixed buffers / registered fds | No | Yes (`IORING_REGISTER_BUFFERS` / `IORING_REGISTER_FILES`) |
-| Minimum kernel version | 2.5.44 ([man page](https://man7.org/linux/man-pages/man7/epoll.7.html)) | 5.1 |
 
 ---
 
