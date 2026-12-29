@@ -197,7 +197,7 @@ Google's June 2023 post on kCTF ([Learnings from kCTF VRP's 42 Linux kernel expl
 
 **Linux Security Modules**: SELinux has had an `io_uring` class with `override_creds` and `sqpoll` permissions since Linux 5.16. Later releases added a `cmd` permission and, in 6.15, `allowed`. AppArmor mediates io_uring from 6.7 ([`lsm.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/security/apparmor/lsm.c?h=v6.7#n633)). Policy can deny `sqpoll` (creating the SQPOLL kernel thread, [`security_uring_sqpoll()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/sqpoll.c?h=v7.3#n461)) and `override_creds` (using the `personality` field to run operations under alternate credentials, [`security_uring_override_creds()`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/io_uring.c?h=v7.3#n1827)).
 
-An AppArmor profile can deny credential override with a rule of this form ([apparmor.d(5), IO_URING RULE](https://manpages.ubuntu.com/manpages/noble/man5/apparmor.d.5.html)):
+An AppArmor profile can deny credential override with a rule of this form. The kernel exposes `sqpoll` and `override_creds` as the permission names ([`apparmorfs.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/security/apparmor/apparmorfs.c?h=v6.7#n2400)), and `apparmor_parser` 4.0.1 accepts the rule:
 
 ```
 deny io_uring override_creds,
